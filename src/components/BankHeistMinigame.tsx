@@ -37,6 +37,8 @@ export interface BankMinigameTargetInfo {
   breachDelaySec?: number;
   mode?: 'heist' | 'explore';
   isOwnedHouse?: boolean;
+  garageSlots?: number;
+  hasGarage?: boolean;
   exteriorProfile?: HouseExteriorProfile;
 }
 
@@ -45,6 +47,15 @@ interface BankHeistMinigameProps {
   streetCash?: number;
   furnishings?: string[];
   onBuyHouseItem?: (itemId: string, slotId?: string) => void;
+  onOpenHomeGarageMod?: () => void;
+  playerCarColor?: string;
+  isPlayerCarParked?: boolean;
+  activeGarageCustomer?: {
+    customerName: string;
+    carName: string;
+    paintHex: string;
+    headline: string;
+  } | null;
   onAwardExploreCash?: (delta: number, label: string) => void;
   onCompleteWorkShift?: (delta: number, label: string) => void;
   onSuccess: (stolenCashOverride?: number) => void;
@@ -319,6 +330,10 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   streetCash = 0,
   furnishings = [],
   onBuyHouseItem,
+  onOpenHomeGarageMod,
+  playerCarColor = '#ef4444',
+  isPlayerCarParked = true,
+  activeGarageCustomer = null,
   onAwardExploreCash,
   onCompleteWorkShift,
   onSuccess,
@@ -326,8 +341,12 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   onAbort,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const callbacksRef = useRef({ onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift });
-  callbacksRef.current = { onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift };
+  const callbacksRef = useRef({ onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod });
+  callbacksRef.current = { onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod };
+  const garageVisualStateRef = useRef({ playerCarColor, isPlayerCarParked, activeGarageCustomer });
+  garageVisualStateRef.current = { playerCarColor, isPlayerCarParked, activeGarageCustomer };
+  const garageHintTimerRef = useRef<number>(0);
+  const garageHintTextRef = useRef<string>('');
 
   const isExploreMode = target.mode === 'explore';
   const [activeMiniGame, setActiveMiniGame] = useState<InteriorMinigameKind | WorkplaceShiftKind | null>(null);
@@ -408,6 +427,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     policeBreachCount: number;
     nearbyNpc: FloorNpcSpec | null;
     nearbyActivity: FloorActivitySpec | null;
+    nearbyGarageBay: boolean;
   }>({
     hp: 100,
     maxHp: 100,
@@ -443,10 +463,19 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     policeBreachCount: initialPlan.policeBreachCount,
     nearbyNpc: null,
     nearbyActivity: null,
+    nearbyGarageBay: false,
   });
 
+  const hasHomeGarage = Boolean(
+    target.isOwnedHouse &&
+      (target.hasGarage ??
+        Object.values(initialPlan.floorsById).some((f) =>
+          f?.decors?.some((d) => d.kind === 'garage_slab')
+        ))
+  );
   const nearbyNpcRef = useRef<FloorNpcSpec | null>(null);
   const nearbyActivityRef = useRef<FloorActivitySpec | null>(null);
+  const nearbyGarageBayRef = useRef<boolean>(false);
   const claimedNpcServicesRef = useRef<Set<string>>(new Set());
 
   const triggerInteractRef = useRef<() => void>(() => {});
@@ -820,6 +849,24 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         setShowFurnishShop(true);
         return;
       }
+      if (isExploreMode && target.isOwnedHouse && hasHomeGarage && k === 'KeyM' && callbacksRef.current.onOpenHomeGarageMod) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!nearbyGarageBayRef.current) {
+          garageHintTextRef.current = '🚶 WALK INTO YOUR GARAGE BAY FIRST TO USE THE MECHANIC LIFT!';
+          garageHintTimerRef.current = 2.6;
+          playRetroTone(220, 170, 0.12, 'triangle', 0.05);
+          return;
+        }
+        if (!garageVisualStateRef.current.isPlayerCarParked) {
+          garageHintTextRef.current = '🅿️ YOUR CAR MUST BE PARKED OUTSIDE FIRST!';
+          garageHintTimerRef.current = 2.6;
+          playRetroTone(220, 170, 0.12, 'triangle', 0.05);
+          return;
+        }
+        callbacksRef.current.onOpenHomeGarageMod();
+        return;
+      }
       if (isExploreMode && (k === 'KeyE' || k === 'Space')) {
         e.preventDefault();
         e.stopPropagation();
@@ -927,8 +974,15 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
 
       let defaultBanner = '';
       if (isExploreMode) {
-        if (nearbyActivityRef.current) {
+        if (garageHintTimerRef.current > 0 && garageHintTextRef.current) {
+          defaultBanner = garageHintTextRef.current;
+        } else if (nearbyActivityRef.current) {
           defaultBanner = `🎮 PRESS [E] OR [SPACE] TO START: ${nearbyActivityRef.current.label}`;
+        } else if (nearbyGarageBayRef.current && hasHomeGarage) {
+          const cust = garageVisualStateRef.current.activeGarageCustomer;
+          defaultBanner = cust
+            ? `🧑‍🔧 CUSTOMER READY (${cust.carName.toUpperCase()}) — PRESS [M] TO DIAGNOSE / MOD / REPAIR!`
+            : `🔧 HOME GARAGE BAY — PRESS [M] TO MODIFY & TUNE YOUR PARKED CAR!`;
         } else if (nearbyNpcRef.current) {
           defaultBanner = `💬 [E] TALK TO ${nearbyNpcRef.current.name.toUpperCase()} (${nearbyNpcRef.current.roleLabel.toUpperCase()})`;
         } else {
@@ -937,7 +991,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
               ? `${formatFloorTag(floorplan.availableFloors[0])}–${formatFloorTag(floorplan.availableFloors[floorplan.availableFloors.length - 1])} · ${floorplan.availableFloors.length} FLOORS`
               : floorplan.availableFloors.map(formatFloorTag).join(' / ');
           defaultBanner = target.isOwnedHouse
-            ? `🏡 HOME EXPLORATION MODE — WALK FLOORS (${floorRangeText}) OR PLAY MINI-GAMES!`
+            ? `🏡 HOME EXPLORATION MODE — WALK FLOORS (${floorRangeText})${hasHomeGarage ? ' · WALK TO GARAGE BAY TO MOD / REPAIR' : ''}`
             : `🚪 VISITING ${target.name.toUpperCase()} (${floorRangeText}) — TALK TO NPCS, RIDE ELEVATORS, OR EXIT FRONT DOOR!`;
         }
       } else if (phase === 'knockout') {
@@ -1003,6 +1057,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         policeBreachCount: totalBreachOfficers,
         nearbyNpc: nearbyNpcRef.current,
         nearbyActivity: nearbyActivityRef.current,
+        nearbyGarageBay: nearbyGarageBayRef.current,
       });
     };
 
@@ -1512,6 +1567,9 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       const dt = Math.min(0.033, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       animTime += dt;
+      if (garageHintTimerRef.current > 0) {
+        garageHintTimerRef.current = Math.max(0, garageHintTimerRef.current - dt);
+      }
 
       if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 18);
       if (lockedBounceFlash > 0) lockedBounceFlash = Math.max(0, lockedBounceFlash - dt);
@@ -1724,6 +1782,21 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             standingSlotRef.current = stood;
           } else {
             standingSlotRef.current = null;
+          }
+
+          // Garage Bay Proximity Detection (Owned House with Garage)
+          if (target.isOwnedHouse && hasHomeGarage && curFloorData.decors) {
+            const onSlab = curFloorData.decors.some(
+              (d) =>
+                d.kind === 'garage_slab' &&
+                player.x >= d.x - 18 &&
+                player.x <= d.x + d.w + 18 &&
+                player.y >= d.y - 18 &&
+                player.y <= d.y + d.h + 18
+            );
+            nearbyGarageBayRef.current = onSlab;
+          } else {
+            nearbyGarageBayRef.current = false;
           }
 
           // Walk onto bottom front door pad on 1F to step back outside cleanly
@@ -2261,15 +2334,67 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         } else if (d.kind === 'garage_slab') {
           ctx.fillStyle = d.color || '#334155';
           ctx.fillRect(d.x, d.y, d.w, d.h);
-          ctx.strokeStyle = d.accent || '#94a3b8';
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = nearbyGarageBayRef.current && hasHomeGarage ? '#fb923c' : d.accent || '#94a3b8';
+          ctx.lineWidth = nearbyGarageBayRef.current && hasHomeGarage ? 2.5 : 1.5;
           ctx.setLineDash([8, 6]);
           ctx.strokeRect(d.x + 8, d.y + 8, d.w - 16, d.h - 16);
           ctx.setLineDash([]);
-          ctx.fillStyle = 'rgba(255,255,255,0.22)';
+
+          // Draw player's parked car + customer's car on the garage bay slab
+          const gv = garageVisualStateRef.current;
+          const drawTopCar = (
+            cx: number,
+            cy: number,
+            cw: number,
+            ch: number,
+            paint: string,
+            tag: string,
+            tagColor: string
+          ) => {
+            ctx.fillStyle = 'rgba(0,0,0,0.45)';
+            ctx.fillRect(cx - cw * 0.5 + 3, cy - ch * 0.5 + 4, cw, ch);
+            ctx.fillStyle = paint;
+            ctx.fillRect(cx - cw * 0.5, cy - ch * 0.5, cw, ch);
+            ctx.strokeStyle = '#09090b';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(cx - cw * 0.5, cy - ch * 0.5, cw, ch);
+            // Windshield & rear glass
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(cx - cw * 0.36, cy - ch * 0.24, cw * 0.72, ch * 0.2);
+            ctx.fillRect(cx - cw * 0.34, cy + ch * 0.08, cw * 0.68, ch * 0.16);
+            // Tag
+            ctx.fillStyle = 'rgba(9,9,11,0.86)';
+            ctx.fillRect(cx - 56, cy + ch * 0.5 + 4, 112, 15);
+            ctx.fillStyle = tagColor;
+            ctx.font = 'bold 9px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(tag, cx, cy + ch * 0.5 + 14);
+          };
+
+          if (target.isOwnedHouse && hasHomeGarage) {
+            drawTopCar(
+              d.x + d.w * 0.5,
+              d.y + d.h * 0.34,
+              52,
+              92,
+              gv.playerCarColor || '#ef4444',
+              gv.isPlayerCarParked ? 'YOUR CAR · PARKED' : 'YOUR CAR',
+              '#4ade80'
+            );
+          }
+
+          ctx.fillStyle = nearbyGarageBayRef.current && hasHomeGarage ? '#fed7aa' : 'rgba(255,255,255,0.34)';
           ctx.font = 'bold 10px monospace';
           ctx.textAlign = 'center';
-          ctx.fillText('GARAGE BAY', d.x + d.w * 0.5, d.y + d.h - 14);
+          ctx.fillText(
+            target.isOwnedHouse && hasHomeGarage
+              ? nearbyGarageBayRef.current
+                ? 'GARAGE MOD BAY · PRESS [M] TO OPEN LIFT'
+                : 'GARAGE BAY · WALK HERE TO MOD / REPAIR'
+              : 'GARAGE BAY',
+            d.x + d.w * 0.5,
+            d.y + d.h - 14
+          );
         }
       }
 
@@ -2802,6 +2927,32 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
 
             {isExploreMode && (
               <>
+                {target.isOwnedHouse && hasHomeGarage && onOpenHomeGarageMod && (
+                  hudState.nearbyGarageBay ? (
+                    <button
+                      type="button"
+                      onClick={onOpenHomeGarageMod}
+                      className={`px-3 py-1 rounded-lg text-black text-[10px] font-black cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeGarageCustomer
+                          ? 'bg-emerald-400 hover:bg-emerald-300 ring-2 ring-white'
+                          : 'bg-orange-400 hover:bg-orange-300 ring-2 ring-white'
+                      }`}
+                    >
+                      {activeGarageCustomer
+                        ? `🧑‍🔧 [M] SERVICE ${activeGarageCustomer.customerName.toUpperCase()}`
+                        : '🔧 [M] OPEN GARAGE WORKBENCH'}
+                    </button>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-orange-500/30 text-orange-300 text-[10px] font-bold whitespace-nowrap shrink-0">
+                      🚶 Walk to Garage Bay to Mod / Repair
+                    </span>
+                  )
+                )}
+                {target.isOwnedHouse && !hasHomeGarage && (
+                  <span className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/10 text-zinc-400 text-[10px] font-bold whitespace-nowrap shrink-0">
+                    Street Parking · No Garage
+                  </span>
+                )}
                 {target.isOwnedHouse && onBuyHouseItem && (
                   <button
                     type="button"

@@ -1890,12 +1890,33 @@ app.post('/api/rooms/:code/leave', (req, res) => {
 
 // Vite Middleware for Dev / Static files for Prod
 async function startServer() {
-  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+  const portArgIdx = process.argv.indexOf('--port');
+  const cliPortRaw =
+    portArgIdx !== -1 && process.argv[portArgIdx + 1]
+      ? parseInt(process.argv[portArgIdx + 1], 10)
+      : NaN;
+  const envPort = process.env.PORT ? parseInt(process.env.PORT, 10) : NaN;
+  const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : NaN;
+  const defaultAppPort = process.env.DEFAULT_APP_PORT
+    ? parseInt(process.env.DEFAULT_APP_PORT, 10)
+    : 3000;
+
+  const PORT = Number.isFinite(cliPortRaw)
+    ? cliPortRaw
+    : process.env.NODE_ENV !== 'production' ||
+      (Number.isFinite(envPort) && Number.isFinite(nginxPort) && envPort === nginxPort)
+    ? defaultAppPort
+    : Number.isFinite(envPort)
+    ? envPort
+    : 3000;
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1907,7 +1928,7 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`F1 Multiplayer & Simulation Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Apex Formula & Metro City Server running on http://0.0.0.0:${PORT}`);
   });
 }
 

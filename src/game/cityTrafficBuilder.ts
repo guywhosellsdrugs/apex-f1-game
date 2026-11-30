@@ -44,6 +44,7 @@ import {
   CITY_SERVICE_STATIONS,
   MARYLAND_SPEED_CAMERAS,
   CITY_CAR_MEET_ZONES,
+  CITY_MECHANIC_SHOPS,
   isOnMarylandPavedSurface,
   MAYHILL_CT_ROUNDABOUT,
 } from './marylandRoadNetwork';
@@ -51,9 +52,17 @@ import type {
   CitySportType,
   CitySportVenueSpec,
   CityServiceStationSpec,
+  CityMechanicShopSpec,
   SpeedCameraSpec,
   CityCarMeetSpec,
 } from './marylandRoadNetwork';
+import {
+  computeModdedCarStats,
+  getCarModCapabilities,
+  normalizeCarModConfig,
+  type CarModConfig,
+  type ModdedCarTelemetry,
+} from './carMods';
 
 export type {
   MarylandRoadSpec,
@@ -61,8 +70,11 @@ export type {
   CitySportType,
   CitySportVenueSpec,
   CityServiceStationSpec,
+  CityMechanicShopSpec,
   SpeedCameraSpec,
   CityCarMeetSpec,
+  CarModConfig,
+  ModdedCarTelemetry,
 };
 export {
   GAITH_DX,
@@ -87,6 +99,7 @@ export {
   buildPitchedRoofGroup,
   CITY_SPORTS_CATALOG,
   CITY_SERVICE_STATIONS,
+  CITY_MECHANIC_SHOPS,
   MARYLAND_SPEED_CAMERAS,
   CITY_CAR_MEET_ZONES,
 };
@@ -256,6 +269,7 @@ export type StreetCarModelArchetype =
   | 'cadillac_escalade_v'
   | 'nissan_gtr_r34'
   | 'lamborghini_huracan'
+  | 'lamborghini_aventador'
   | 'nissan_gtr_r34_ztune'
   | 'mcmurtry_speirling'
   | 'rimac_nevera'
@@ -266,7 +280,35 @@ export type StreetCarModelArchetype =
   | 'koenigsegg_jesko'
   | 'pickup_crew'
   | 'suv_offroad'
-  | 'suv_sport';
+  | 'suv_sport'
+  | 'subaru_wrx'
+  | 'vw_golf'
+  | 'mazda_miata'
+  | 'pagani_huayra'
+  | 'mclaren_p1'
+  | 'ferrari_laferrari'
+  | 'dodge_viper'
+  | 'plymouth_barracuda'
+  | 'ford_mustang_gt'
+  | 'reliant_robin'
+  | 'vw_beetle'
+  | 'mini_cooper'
+  | 'fiat_500_abarth'
+  | 'mazda_rx7_fd'
+  | 'mitsubishi_evo_ix'
+  | 'honda_nsx'
+  | 'nissan_silvia_s15';
+
+export function isSingleSpeedStreetCar(carId?: string | null): boolean {
+  return (
+    carId === 'mcmurtry_speirling' ||
+    carId === 'rimac_nevera' ||
+    carId === 'rivian_r1t_quad' ||
+    carId === 'rivian_r1s_quad' ||
+    carId === 'gmc_hummer_ev_pickup' ||
+    carId === 'koenigsegg_regera'
+  );
+}
 
 export interface StreetCarTrimSpec {
   id: string;
@@ -752,7 +794,7 @@ export const CITY_STREET_CARS: StreetCarSpec[] = [
   },
   {
     id: 'chevy_corvette',
-    name: 'Chevrolet Corvette C8 (Stingray / Z06)',
+    name: 'Chevrolet Corvette C8 (Stingray / Z06 / ZR1 / ZR1X)',
     manufacturer: 'Chevrolet',
     category: 'Mid-Engine American Supercar',
     price: 68300,
@@ -770,7 +812,7 @@ export const CITY_STREET_CARS: StreetCarSpec[] = [
     bodyStyle: 'supercar_wedge',
     modelArchetype: 'chevy_corvette',
     description:
-      'Cab-forward mid-engine Corvette C8 with razor-sharp pointed nose, iconic black boomerang side air intakes, clear rear V8 engine showcase hatch, and twin-L quad chevron taillights. Upgrade to the 670 HP 8,600 RPM flat-plane crank Z06 or track-dominant Z07 Carbon Aero package!',
+      'Cab-forward mid-engine Corvette C8 with razor-sharp pointed nose, black boomerang side intakes, and clear rear V8 showcase hatch. Upgrade through the 670 HP Z06, the 1,064 HP twin-turbo LT7 ZR1 with split rear window, or the 1,250 HP e-AWD hybrid ZR1X!',
     trims: [
       {
         id: 'corvette_stingray_z51',
@@ -815,6 +857,36 @@ export const CITY_STREET_CARS: StreetCarSpec[] = [
         brakesScore: 101,
         aeroStyle: 'widebody_gt',
         accentColorOverride: '#facc15',
+      },
+      {
+        id: 'corvette_zr1',
+        name: 'Corvette ZR1 (1,064 HP Twin-Turbo LT7)',
+        upgradePrice: 135000,
+        horsepower: 1064,
+        zeroToSixtySec: 2.3,
+        topSpeedKmh: 375,
+        drivetrain: 'RWD',
+        engineLayout: '5.5L LT7 Twin-Turbo Flat-Plane V8 + Split Rear Window & ZTK Aero',
+        accelerationScore: 108,
+        handlingScore: 105,
+        brakesScore: 105,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#f97316',
+      },
+      {
+        id: 'corvette_zr1x',
+        name: 'Corvette ZR1X e-AWD (1,250 HP Hybrid)',
+        upgradePrice: 195000,
+        horsepower: 1250,
+        zeroToSixtySec: 1.89,
+        topSpeedKmh: 378,
+        drivetrain: 'AWD',
+        engineLayout: '5.5L LT7 Twin-Turbo V8 + Front Axle e-Motor (1,250 HP e-AWD)',
+        accelerationScore: 115,
+        handlingScore: 107,
+        brakesScore: 107,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#38bdf8',
       },
     ],
   },
@@ -1358,6 +1430,88 @@ export const CITY_STREET_CARS: StreetCarSpec[] = [
     ],
   },
   {
+    id: 'lamborghini_aventador',
+    name: 'Lamborghini Aventador (6.5L V12)',
+    manufacturer: 'Lamborghini',
+    category: 'Flagship V12 Supercar',
+    price: 485000,
+    horsepower: 700,
+    zeroToSixtySec: 2.9,
+    topSpeedKmh: 350,
+    drivetrain: 'AWD',
+    engineLayout: '6.5L L539 Naturally Aspirated 60° V12',
+    enginePowerRating: 101,
+    accelerationScore: 101,
+    handlingScore: 98,
+    brakesScore: 99,
+    defaultColor: '#f97316',
+    accentColor: '#18181b',
+    bodyStyle: 'supercar_wedge',
+    modelArchetype: 'lamborghini_aventador',
+    description:
+      'Brutal flagship Italian V12 wedge with razor-sharp stealth fighter lines, giant side intakes, center hexagonal quad exhaust, and an 8,700 RPM 6.5L V12 shriek. Upgrade to the Aventador S, ALA 2.0 track-weapon SVJ, or 780 HP Ultimae!',
+    trims: [
+      {
+        id: 'aventador_lp700',
+        name: 'Aventador LP 700-4',
+        upgradePrice: 0,
+        horsepower: 700,
+        zeroToSixtySec: 2.9,
+        topSpeedKmh: 350,
+        drivetrain: 'AWD',
+        engineLayout: '6.5L L539 Naturally Aspirated V12 (700 HP)',
+        accelerationScore: 101,
+        handlingScore: 98,
+        brakesScore: 99,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'aventador_s',
+        name: 'Aventador S LP 740-4 (4WS)',
+        upgradePrice: 65000,
+        horsepower: 740,
+        zeroToSixtySec: 2.8,
+        topSpeedKmh: 350,
+        drivetrain: 'AWD',
+        engineLayout: '6.5L L539 V12 + Rear-Wheel Steering & Active Wing',
+        accelerationScore: 103,
+        handlingScore: 101,
+        brakesScore: 101,
+        aeroStyle: 'gt_wing',
+      },
+      {
+        id: 'aventador_svj',
+        name: 'Aventador SVJ (ALA 2.0 Track Aero)',
+        upgradePrice: 165000,
+        horsepower: 770,
+        zeroToSixtySec: 2.65,
+        topSpeedKmh: 355,
+        drivetrain: 'AWD',
+        engineLayout: '6.5L Titanium-Valved V12 (8,700 RPM) + ALA 2.0 Carbon Aero',
+        accelerationScore: 106,
+        handlingScore: 106,
+        brakesScore: 105,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#22c55e',
+      },
+      {
+        id: 'aventador_ultimae',
+        name: 'Aventador LP 780-4 Ultimae',
+        upgradePrice: 215000,
+        horsepower: 780,
+        zeroToSixtySec: 2.6,
+        topSpeedKmh: 355,
+        drivetrain: 'AWD',
+        engineLayout: '6.5L Final-Edition 780 HP V12 + Carbon Monocoque',
+        accelerationScore: 107,
+        handlingScore: 105,
+        brakesScore: 105,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#fbbf24',
+      },
+    ],
+  },
+  {
     id: 'nissan_gtr_r34_ztune',
     name: 'Nissan Skyline GT-R R34 NISMO Z-Tune',
     manufacturer: 'Nissan / NISMO',
@@ -1838,6 +1992,1172 @@ export const CITY_STREET_CARS: StreetCarSpec[] = [
         handlingScore: 118,
         brakesScore: 120,
         aeroStyle: 'absolut_fins',
+        accentColorOverride: '#fbbf24',
+      },
+    ],
+  },
+
+  // =========================================================================
+  // NEW CULT CLASSICS, HOT HATCHES, JDM ICONS, MUSCLE LEGENDS & HYPERCAR HOLY TRINITY
+  // =========================================================================
+  {
+    id: 'reliant_robin',
+    name: 'Reliant Robin (3-Wheeler)',
+    manufacturer: 'Reliant',
+    category: '3-Wheeled British Microcar',
+    price: 3800,
+    horsepower: 40,
+    zeroToSixtySec: 15.8,
+    topSpeedKmh: 137,
+    drivetrain: 'RWD',
+    groundClearance: 'medium',
+    groundClearanceInches: 5.8,
+    engineLayout: '850cc OHV All-Alloy Inline-4 (Single Front Steer Wheel)',
+    enginePowerRating: 58,
+    accelerationScore: 60,
+    handlingScore: 64,
+    brakesScore: 70,
+    defaultColor: '#38bdf8',
+    accentColor: '#e2e8f0',
+    bodyStyle: 'hatchback',
+    modelArchetype: 'reliant_robin',
+    description:
+      'Legendary British 3-wheeled fiberglass microcar with one centered front steering wheel and narrow nose cone—hilarious, tippy, and ultra-affordable!',
+    trims: [
+      {
+        id: 'robin_mk2_850',
+        name: 'Robin Mk2 850cc Estate',
+        upgradePrice: 0,
+        horsepower: 40,
+        zeroToSixtySec: 15.8,
+        topSpeedKmh: 137,
+        drivetrain: 'RWD',
+        engineLayout: '850cc OHV Alloy I4 (450 kg Curb Weight)',
+        accelerationScore: 60,
+        handlingScore: 64,
+        brakesScore: 70,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'robin_rialto_gls',
+        name: 'Robin Rialto GLS Sport',
+        upgradePrice: 1200,
+        horsepower: 52,
+        zeroToSixtySec: 13.4,
+        topSpeedKmh: 150,
+        drivetrain: 'RWD',
+        engineLayout: '850cc High-Compression Carbureted I4',
+        accelerationScore: 65,
+        handlingScore: 67,
+        brakesScore: 72,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#ef4444',
+      },
+      {
+        id: 'robin_turbo_shuttle',
+        name: 'Robin Turbo Special (3-Wheel Sleeper)',
+        upgradePrice: 8500,
+        horsepower: 145,
+        zeroToSixtySec: 6.4,
+        topSpeedKmh: 205,
+        drivetrain: 'RWD',
+        engineLayout: '1.0L Garrett Turbocharged Inline-4 + Rear Wing',
+        accelerationScore: 81,
+        handlingScore: 69,
+        brakesScore: 79,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#f97316',
+      },
+    ],
+  },
+  {
+    id: 'fiat_500_abarth',
+    name: 'Fiat 500 Abarth',
+    manufacturer: 'Fiat',
+    category: 'Italian Pocket Hot Hatch',
+    price: 22900,
+    horsepower: 160,
+    zeroToSixtySec: 6.7,
+    topSpeedKmh: 211,
+    drivetrain: 'FWD',
+    engineLayout: '1.4L MultiAir Turbo I4 + Straight-Pipe Record Monza Exhaust',
+    enginePowerRating: 78,
+    accelerationScore: 79,
+    handlingScore: 86,
+    brakesScore: 84,
+    defaultColor: '#f8fafc',
+    accentColor: '#dc2626',
+    bodyStyle: 'hatchback',
+    modelArchetype: 'fiat_500_abarth',
+    description:
+      'Feisty Scorpion-badged Italian pocket rocket famous for its raucous muffler-less turbo crackles, short wheelbase agility, and cheekily styled grille.',
+    trims: [
+      {
+        id: 'abarth_500_base',
+        name: '500 Abarth 1.4T (160 HP)',
+        upgradePrice: 0,
+        horsepower: 160,
+        zeroToSixtySec: 6.7,
+        topSpeedKmh: 211,
+        drivetrain: 'FWD',
+        engineLayout: '1.4L MultiAir Turbo I4',
+        accelerationScore: 79,
+        handlingScore: 86,
+        brakesScore: 84,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'abarth_595_competizione',
+        name: '595 Competizione (180 HP)',
+        upgradePrice: 4500,
+        horsepower: 180,
+        zeroToSixtySec: 6.2,
+        topSpeedKmh: 225,
+        drivetrain: 'FWD',
+        engineLayout: '1.4L Garrett GT1446 Turbo + Brembo 4-Piston',
+        accelerationScore: 82,
+        handlingScore: 88,
+        brakesScore: 87,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#ef4444',
+      },
+      {
+        id: 'abarth_695_biposto',
+        name: '695 Biposto Track Spec (190 HP)',
+        upgradePrice: 11000,
+        horsepower: 190,
+        zeroToSixtySec: 5.7,
+        topSpeedKmh: 230,
+        drivetrain: 'FWD',
+        engineLayout: '1.4L T-Jet Dog-Ring 997kg Track Edition',
+        accelerationScore: 85,
+        handlingScore: 91,
+        brakesScore: 90,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#eab308',
+      },
+    ],
+  },
+  {
+    id: 'vw_beetle',
+    name: 'Volkswagen Beetle',
+    manufacturer: 'Volkswagen',
+    category: 'Iconic Rounded Bug',
+    price: 23500,
+    horsepower: 210,
+    zeroToSixtySec: 6.6,
+    topSpeedKmh: 232,
+    drivetrain: 'FWD',
+    engineLayout: '2.0L TSI Turbo I4 (Selectable Classic Flat-4 & RSi VR6 AWD)',
+    enginePowerRating: 80,
+    accelerationScore: 80,
+    handlingScore: 84,
+    brakesScore: 83,
+    defaultColor: '#fde047',
+    accentColor: '#18181b',
+    bodyStyle: 'hatchback',
+    modelArchetype: 'vw_beetle',
+    description:
+      'Unmistakable high-arch German icon with frog-eye round headlights and bulging fenders. Choose between the Classic Air-Cooled Herbie 1600i, Turbo R-Line, or 4Motion Beetle RSi VR6!',
+    trims: [
+      {
+        id: 'beetle_turbo_rline',
+        name: 'Beetle Turbo R-Line (210 HP)',
+        upgradePrice: 0,
+        horsepower: 210,
+        zeroToSixtySec: 6.6,
+        topSpeedKmh: 232,
+        drivetrain: 'FWD',
+        engineLayout: '2.0L TSI EA888 Turbo I4',
+        accelerationScore: 80,
+        handlingScore: 84,
+        brakesScore: 83,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'beetle_classic_1600i',
+        name: 'Classic Type 1 1600i Herbie Tribute',
+        upgradePrice: 1500,
+        horsepower: 68,
+        zeroToSixtySec: 12.8,
+        topSpeedKmh: 154,
+        drivetrain: 'RWD',
+        engineLayout: '1.6L Rear Air-Cooled Flat-4 Boxer',
+        accelerationScore: 67,
+        handlingScore: 76,
+        brakesScore: 74,
+        aeroStyle: 'stock',
+        accentColorOverride: '#ef4444',
+      },
+      {
+        id: 'beetle_rsi_vr6',
+        name: 'Beetle RSi 3.2L VR6 4Motion AWD',
+        upgradePrice: 16500,
+        horsepower: 260,
+        zeroToSixtySec: 5.2,
+        topSpeedKmh: 248,
+        drivetrain: 'AWD',
+        engineLayout: '3.2L Narrow-Angle VR6 + Widebody Wing & AWD',
+        accelerationScore: 87,
+        handlingScore: 89,
+        brakesScore: 88,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#3b82f6',
+      },
+    ],
+  },
+  {
+    id: 'mini_cooper',
+    name: 'MINI Cooper',
+    manufacturer: 'MINI',
+    category: 'British Track-Tuned Hatch',
+    price: 27500,
+    horsepower: 189,
+    zeroToSixtySec: 6.4,
+    topSpeedKmh: 235,
+    drivetrain: 'FWD',
+    engineLayout: '2.0L TwinPower Turbo Inline-4',
+    enginePowerRating: 80,
+    accelerationScore: 81,
+    handlingScore: 90,
+    brakesScore: 86,
+    defaultColor: '#16a34a',
+    accentColor: '#f8fafc',
+    bodyStyle: 'hatchback',
+    modelArchetype: 'mini_cooper',
+    description:
+      'Go-kart handling British icon featuring its signature flat contrast roof, upright halo headlamps, and wheels pushed to the four corners. Upgradeable to the 301 HP JCW GP!',
+    trims: [
+      {
+        id: 'mini_cooper_s',
+        name: 'Cooper S 2.0T (189 HP)',
+        upgradePrice: 0,
+        horsepower: 189,
+        zeroToSixtySec: 6.4,
+        topSpeedKmh: 235,
+        drivetrain: 'FWD',
+        engineLayout: '2.0L TwinPower Turbo I4',
+        accelerationScore: 81,
+        handlingScore: 90,
+        brakesScore: 86,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'mini_jcw',
+        name: 'John Cooper Works (228 HP)',
+        upgradePrice: 6500,
+        horsepower: 228,
+        zeroToSixtySec: 5.8,
+        topSpeedKmh: 246,
+        drivetrain: 'FWD',
+        engineLayout: '2.0L JCW High-Output Turbo + Red Contrast Roof',
+        accelerationScore: 84,
+        handlingScore: 92,
+        brakesScore: 89,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#dc2626',
+      },
+      {
+        id: 'mini_jcw_gp',
+        name: 'John Cooper Works GP (301 HP Widebody)',
+        upgradePrice: 16500,
+        horsepower: 301,
+        zeroToSixtySec: 4.9,
+        topSpeedKmh: 265,
+        drivetrain: 'FWD',
+        engineLayout: '2.0L GP3 301 HP Twin-Scroll + Carbon Wheel Spats',
+        accelerationScore: 89,
+        handlingScore: 95,
+        brakesScore: 92,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#ef4444',
+      },
+    ],
+  },
+  {
+    id: 'mazda_miata',
+    name: 'Mazda MX-5 Miata',
+    manufacturer: 'Mazda',
+    category: 'Lightweight Roadster',
+    price: 29500,
+    horsepower: 181,
+    zeroToSixtySec: 5.7,
+    topSpeedKmh: 220,
+    drivetrain: 'RWD',
+    engineLayout: '2.0L Skyactiv-G 7,500 RPM DOHC I4',
+    enginePowerRating: 80,
+    accelerationScore: 82,
+    handlingScore: 94,
+    brakesScore: 88,
+    defaultColor: '#dc2626',
+    accentColor: '#18181b',
+    bodyStyle: 'tuner_coupe',
+    modelArchetype: 'mazda_miata',
+    description:
+      'Purest lightweight rear-wheel-drive sports car on the road at just 1,050 kg. Short decks, grinning front intake, razor-sharp 50/50 cornering, and optional turbocharger boost!',
+    trims: [
+      {
+        id: 'miata_nd_club',
+        name: 'MX-5 Club 2.0L (181 HP NA)',
+        upgradePrice: 0,
+        horsepower: 181,
+        zeroToSixtySec: 5.7,
+        topSpeedKmh: 220,
+        drivetrain: 'RWD',
+        engineLayout: '2.0L 7,500 RPM Skyactiv-G I4 + Bilstein & LSD',
+        accelerationScore: 82,
+        handlingScore: 94,
+        brakesScore: 88,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'miata_mazdaspeed_turbo',
+        name: 'Mazdaspeed Turbocharged (245 HP)',
+        upgradePrice: 7500,
+        horsepower: 245,
+        zeroToSixtySec: 4.8,
+        topSpeedKmh: 242,
+        drivetrain: 'RWD',
+        engineLayout: '2.0L Intercooled Turbo + Front Lip & Brembos',
+        accelerationScore: 87,
+        handlingScore: 95,
+        brakesScore: 90,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#f97316',
+      },
+      {
+        id: 'miata_track_sc',
+        name: 'Spec-R Track Supercharged (310 HP)',
+        upgradePrice: 15500,
+        horsepower: 310,
+        zeroToSixtySec: 4.1,
+        topSpeedKmh: 262,
+        drivetrain: 'RWD',
+        engineLayout: '2.0L Forged Twin-Screw Supercharged + GT Aero',
+        accelerationScore: 92,
+        handlingScore: 97,
+        brakesScore: 93,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#fbbf24',
+      },
+    ],
+  },
+  {
+    id: 'vw_golf',
+    name: 'Volkswagen Golf (GTI / R)',
+    manufacturer: 'Volkswagen',
+    category: 'German Hot Hatch',
+    price: 32500,
+    horsepower: 241,
+    zeroToSixtySec: 5.8,
+    topSpeedKmh: 250,
+    drivetrain: 'FWD',
+    engineLayout: '2.0L EA888 Evo4 TSI Turbo I4',
+    enginePowerRating: 82,
+    accelerationScore: 84,
+    handlingScore: 89,
+    brakesScore: 87,
+    defaultColor: '#2563eb',
+    accentColor: '#ef4444',
+    bodyStyle: 'hatchback',
+    modelArchetype: 'vw_golf',
+    description:
+      'Benchmark German daily hot hatch with full-width LED grille light bar, crisp C-pillar, and dual exhausts. Upgrade from the 241 HP GTI to the 328 HP 4Motion AWD Golf R!',
+    trims: [
+      {
+        id: 'golf_gti',
+        name: 'Golf GTI 2.0T (241 HP)',
+        upgradePrice: 0,
+        horsepower: 241,
+        zeroToSixtySec: 5.8,
+        topSpeedKmh: 250,
+        drivetrain: 'FWD',
+        engineLayout: '2.0L EA888 Turbo + Red Grille Bar',
+        accelerationScore: 84,
+        handlingScore: 89,
+        brakesScore: 87,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#ef4444',
+      },
+      {
+        id: 'golf_r_awd',
+        name: 'Golf R 4Motion AWD (315 HP)',
+        upgradePrice: 13500,
+        horsepower: 315,
+        zeroToSixtySec: 4.4,
+        topSpeedKmh: 270,
+        drivetrain: 'AWD',
+        engineLayout: '2.0L High-Boost TSI + Torque-Vectoring Drift AWD',
+        accelerationScore: 92,
+        handlingScore: 93,
+        brakesScore: 90,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#3b82f6',
+      },
+      {
+        id: 'golf_r_clubsport',
+        name: 'Golf R 20 Years Edition (328 HP)',
+        upgradePrice: 19500,
+        horsepower: 328,
+        zeroToSixtySec: 4.1,
+        topSpeedKmh: 278,
+        drivetrain: 'AWD',
+        engineLayout: '2.0L Akrapovič Titanium Exhaust + Nurburgring Tune',
+        accelerationScore: 94,
+        handlingScore: 94,
+        brakesScore: 92,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#38bdf8',
+      },
+    ],
+  },
+  {
+    id: 'subaru_wrx',
+    name: 'Subaru WRX (STI / S209)',
+    manufacturer: 'Subaru',
+    category: 'Turbo Rally Sedan',
+    price: 33800,
+    horsepower: 271,
+    zeroToSixtySec: 5.4,
+    topSpeedKmh: 250,
+    drivetrain: 'AWD',
+    groundClearance: 'medium',
+    groundClearanceInches: 5.6,
+    engineLayout: '2.4L FA24 / 2.5L EJ257 Turbo Flat-4 Boxer + Symmetrical AWD',
+    enginePowerRating: 84,
+    accelerationScore: 86,
+    handlingScore: 91,
+    brakesScore: 88,
+    defaultColor: '#1d4ed8',
+    accentColor: '#ec4899',
+    bodyStyle: 'tuner_coupe',
+    modelArchetype: 'subaru_wrx',
+    description:
+      'World Rally Blue icon with unmistakable hood scoop, asymmetrical Boxer rumble, and Symmetrical AWD that dominates both asphalt and grass shortcuts.',
+    trims: [
+      {
+        id: 'wrx_tr',
+        name: 'WRX TR 2.4L Boxer (271 HP)',
+        upgradePrice: 0,
+        horsepower: 271,
+        zeroToSixtySec: 5.4,
+        topSpeedKmh: 250,
+        drivetrain: 'AWD',
+        engineLayout: '2.4L FA24 Twin-Scroll Turbo Boxer-4',
+        accelerationScore: 86,
+        handlingScore: 91,
+        brakesScore: 88,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'wrx_sti',
+        name: 'WRX STI EJ257 (310 HP)',
+        upgradePrice: 10500,
+        horsepower: 310,
+        zeroToSixtySec: 4.6,
+        topSpeedKmh: 257,
+        drivetrain: 'AWD',
+        engineLayout: '2.5L Unequal-Length Header Boxer-4 + DCCD AWD & Tall Wing',
+        accelerationScore: 90,
+        handlingScore: 93,
+        brakesScore: 91,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#ec4899',
+      },
+      {
+        id: 'wrx_sti_s209',
+        name: 'STI S209 Hand-Built (341 HP)',
+        upgradePrice: 24000,
+        horsepower: 341,
+        zeroToSixtySec: 4.3,
+        topSpeedKmh: 268,
+        drivetrain: 'AWD',
+        engineLayout: '2.5L Forged HKS Turbo Boxer-4 + Carbon Wing & Canards',
+        accelerationScore: 93,
+        handlingScore: 95,
+        brakesScore: 93,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#fbbf24',
+      },
+    ],
+  },
+  {
+    id: 'ford_mustang_gt',
+    name: 'Ford Mustang GT',
+    manufacturer: 'Ford',
+    category: 'V8 Muscle Fastback',
+    price: 44500,
+    horsepower: 480,
+    zeroToSixtySec: 4.1,
+    topSpeedKmh: 250,
+    drivetrain: 'RWD',
+    engineLayout: '5.0L Coyote DOHC 7,500 RPM V8',
+    enginePowerRating: 89,
+    accelerationScore: 90,
+    handlingScore: 86,
+    brakesScore: 87,
+    defaultColor: '#dc2626',
+    accentColor: '#18181b',
+    bodyStyle: 'muscle_v8',
+    modelArchetype: 'ford_mustang_gt',
+    description:
+      'High-revving 5.0L Coyote V8 American fastback with tri-bar shark-nose LEDs, hood extractor, and quad active exhaust. Upgrade to the 500 HP Dark Horse or 760 HP Shelby GT500!',
+    trims: [
+      {
+        id: 'mustang_gt_50',
+        name: 'Mustang GT 5.0L (480 HP)',
+        upgradePrice: 0,
+        horsepower: 480,
+        zeroToSixtySec: 4.1,
+        topSpeedKmh: 250,
+        drivetrain: 'RWD',
+        engineLayout: '5.0L Gen-4 Coyote V8 (Dual Throttle Bodies)',
+        accelerationScore: 90,
+        handlingScore: 86,
+        brakesScore: 87,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'mustang_dark_horse',
+        name: 'Mustang Dark Horse (500 HP)',
+        upgradePrice: 14500,
+        horsepower: 500,
+        zeroToSixtySec: 3.7,
+        topSpeedKmh: 268,
+        drivetrain: 'RWD',
+        engineLayout: '5.0L Titanium-Rod Coyote V8 + MagneRide & Carbon Pack',
+        accelerationScore: 93,
+        handlingScore: 90,
+        brakesScore: 91,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#38bdf8',
+      },
+      {
+        id: 'mustang_shelby_gt500',
+        name: 'Shelby GT500 (760 HP Supercharged)',
+        upgradePrice: 42000,
+        horsepower: 760,
+        zeroToSixtySec: 3.3,
+        topSpeedKmh: 295,
+        drivetrain: 'RWD',
+        engineLayout: '5.2L Predator Roots Supercharged V8 + 7-Speed DCT',
+        accelerationScore: 100,
+        handlingScore: 92,
+        brakesScore: 95,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#f8fafc',
+      },
+    ],
+  },
+  {
+    id: 'nissan_silvia_s15',
+    name: 'Nissan Silvia S15',
+    manufacturer: 'Nissan',
+    category: 'JDM Drift Legend',
+    price: 46000,
+    horsepower: 250,
+    zeroToSixtySec: 5.4,
+    topSpeedKmh: 250,
+    drivetrain: 'RWD',
+    engineLayout: '2.0L SR20DET Ball-Bearing Turbo I4',
+    enginePowerRating: 85,
+    accelerationScore: 87,
+    handlingScore: 93,
+    brakesScore: 88,
+    defaultColor: '#e2e8f0',
+    accentColor: '#3b82f6',
+    bodyStyle: 'tuner_coupe',
+    modelArchetype: 'nissan_silvia_s15',
+    description:
+      'Sleek razor-eyed S15 Silvia Spec-R drift icon with helical LSD, responsive SR20DET turbo spool, and clean Aero coupe lines.',
+    trims: [
+      {
+        id: 'silvia_spec_s',
+        name: 'Silvia Spec-S (165 HP NA)',
+        upgradePrice: 0,
+        horsepower: 165,
+        zeroToSixtySec: 7.4,
+        topSpeedKmh: 215,
+        drivetrain: 'RWD',
+        engineLayout: '2.0L SR20DE Naturally Aspirated I4',
+        accelerationScore: 78,
+        handlingScore: 91,
+        brakesScore: 85,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'silvia_spec_r_aero',
+        name: 'Silvia Spec-R Aero (250 HP Turbo)',
+        upgradePrice: 8000,
+        horsepower: 250,
+        zeroToSixtySec: 5.4,
+        topSpeedKmh: 250,
+        drivetrain: 'RWD',
+        engineLayout: '2.0L SR20DET Garrett Ball-Bearing Turbo + Aero Wing',
+        accelerationScore: 87,
+        handlingScore: 94,
+        brakesScore: 89,
+        aeroStyle: 'gt_wing',
+      },
+      {
+        id: 'silvia_s15_d1_drift',
+        name: 'Vertex / D1 Widebody Drift Spec (430 HP)',
+        upgradePrice: 24000,
+        horsepower: 430,
+        zeroToSixtySec: 3.9,
+        topSpeedKmh: 288,
+        drivetrain: 'RWD',
+        engineLayout: '2.2L Stroked SR22DET + GT3076R Big Turbo & Anti-Lag',
+        accelerationScore: 96,
+        handlingScore: 96,
+        brakesScore: 92,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#ef4444',
+      },
+    ],
+  },
+  {
+    id: 'mitsubishi_evo_ix',
+    name: 'Mitsubishi Lancer Evolution IX',
+    manufacturer: 'Mitsubishi',
+    category: 'AWD Rally Tarmac Legend',
+    price: 54500,
+    horsepower: 286,
+    zeroToSixtySec: 4.8,
+    topSpeedKmh: 250,
+    drivetrain: 'AWD',
+    groundClearance: 'medium',
+    groundClearanceInches: 5.5,
+    engineLayout: '2.0L 4G63T MIVEC Forged Iron-Block Turbo I4 + ACD AWD',
+    enginePowerRating: 88,
+    accelerationScore: 90,
+    handlingScore: 94,
+    brakesScore: 91,
+    defaultColor: '#dc2626',
+    accentColor: '#18181b',
+    bodyStyle: 'tuner_coupe',
+    modelArchetype: 'mitsubishi_evo_ix',
+    description:
+      'Iconic wide-fender Evo IX with gaping front intercooler mouth, roof vortex generators, carbon box wing, and indomitable 4G63T MIVEC turbo launch.',
+    trims: [
+      {
+        id: 'evo_ix_gsr',
+        name: 'Evo IX GSR (286 HP)',
+        upgradePrice: 0,
+        horsepower: 286,
+        zeroToSixtySec: 4.8,
+        topSpeedKmh: 250,
+        drivetrain: 'AWD',
+        engineLayout: '2.0L 4G63T MIVEC Turbo + Active Center Diff',
+        accelerationScore: 90,
+        handlingScore: 94,
+        brakesScore: 91,
+        aeroStyle: 'gt_wing',
+      },
+      {
+        id: 'evo_ix_mr',
+        name: 'Evo IX MR Bilstein (291 HP)',
+        upgradePrice: 7500,
+        horsepower: 291,
+        zeroToSixtySec: 4.5,
+        topSpeedKmh: 256,
+        drivetrain: 'AWD',
+        engineLayout: '2.0L 4G63T Titanium-Aluminide Turbo + 6-Speed MR',
+        accelerationScore: 92,
+        handlingScore: 96,
+        brakesScore: 93,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#94a3b8',
+      },
+      {
+        id: 'evo_ix_fq400',
+        name: 'Evo IX FQ-400 UK Track Edition (405 HP)',
+        upgradePrice: 22500,
+        horsepower: 405,
+        zeroToSixtySec: 3.5,
+        topSpeedKmh: 282,
+        drivetrain: 'AWD',
+        engineLayout: '2.0L High-Boost 29 PSI Garrett GT Turbo + Carbon Aero',
+        accelerationScore: 99,
+        handlingScore: 97,
+        brakesScore: 95,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#f97316',
+      },
+    ],
+  },
+  {
+    id: 'mazda_rx7_fd',
+    name: 'Mazda RX-7 (FD3S)',
+    manufacturer: 'Mazda',
+    category: 'Twin-Turbo Rotary Legend',
+    price: 68500,
+    horsepower: 255,
+    zeroToSixtySec: 5.1,
+    topSpeedKmh: 256,
+    drivetrain: 'RWD',
+    engineLayout: '1.3L 13B-REW Sequential Twin-Turbo Twin-Rotor Wankel',
+    enginePowerRating: 89,
+    accelerationScore: 89,
+    handlingScore: 95,
+    brakesScore: 90,
+    defaultColor: '#eab308',
+    accentColor: '#18181b',
+    bodyStyle: 'tuner_coupe',
+    modelArchetype: 'mazda_rx7_fd',
+    description:
+      'Timeless double-bubble coupe powered by the screaming 8,500+ RPM 13B-REW sequential twin-turbo rotary engine. Unmistakable rotary brap, oval rear bar, and sublime balance.',
+    trims: [
+      {
+        id: 'rx7_type_r_bathurst',
+        name: 'Type R Bathurst R (255 HP)',
+        upgradePrice: 0,
+        horsepower: 255,
+        zeroToSixtySec: 5.1,
+        topSpeedKmh: 256,
+        drivetrain: 'RWD',
+        engineLayout: '1.3L 13B-REW Sequential Twin-Turbo Rotary',
+        accelerationScore: 89,
+        handlingScore: 95,
+        brakesScore: 90,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'rx7_spirit_r',
+        name: 'Spirit R Type A (280 HP)',
+        upgradePrice: 12000,
+        horsepower: 280,
+        zeroToSixtySec: 4.7,
+        topSpeedKmh: 264,
+        drivetrain: 'RWD',
+        engineLayout: '1.3L Blueprinted 13B-REW + Red Recaros & BBS',
+        accelerationScore: 91,
+        handlingScore: 96,
+        brakesScore: 92,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#dc2626',
+      },
+      {
+        id: 'rx7_fd_veilside_3rotor',
+        name: '20B 3-Rotor Twin-Turbo Widebody (450 HP)',
+        upgradePrice: 36000,
+        horsepower: 450,
+        zeroToSixtySec: 3.6,
+        topSpeedKmh: 306,
+        drivetrain: 'RWD',
+        engineLayout: '2.0L 20B Triple-Rotor Bridge-Ported 9,200 RPM Rotary',
+        accelerationScore: 98,
+        handlingScore: 97,
+        brakesScore: 94,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#f97316',
+      },
+    ],
+  },
+  {
+    id: 'plymouth_barracuda',
+    name: 'Plymouth Barracuda (1971 HEMI \'Cuda)',
+    manufacturer: 'Plymouth',
+    category: 'Golden-Era V8 Muscle Icon',
+    price: 98000,
+    horsepower: 425,
+    zeroToSixtySec: 5.3,
+    topSpeedKmh: 240,
+    drivetrain: 'RWD',
+    engineLayout: '7.0L 426 HEMI V8 + Functional Shaker Hood Scoop',
+    enginePowerRating: 91,
+    accelerationScore: 89,
+    handlingScore: 79,
+    brakesScore: 80,
+    defaultColor: '#7c3aed',
+    accentColor: '#18181b',
+    bodyStyle: 'muscle_v8',
+    modelArchetype: 'plymouth_barracuda',
+    description:
+      'Classic 1971 E-Body Plymouth HEMI \'Cuda featuring quad round headlamps, chrome bumpers, fender gills, Hockey-stick stripes, and a rumbling 426 Shaker V8.',
+    trims: [
+      {
+        id: 'cuda_340',
+        name: '\'Cuda 340 Small-Block (275 HP)',
+        upgradePrice: 0,
+        horsepower: 275,
+        zeroToSixtySec: 6.2,
+        topSpeedKmh: 215,
+        drivetrain: 'RWD',
+        engineLayout: '5.6L 340 Four-Barrel V8',
+        accelerationScore: 82,
+        handlingScore: 79,
+        brakesScore: 79,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'cuda_426_hemi',
+        name: 'HEMI \'Cuda 426 Shaker (425 HP)',
+        upgradePrice: 28000,
+        horsepower: 425,
+        zeroToSixtySec: 5.1,
+        topSpeedKmh: 244,
+        drivetrain: 'RWD',
+        engineLayout: '7.0L 426 Street HEMI Dual-Quad V8 + Pistol Grip 4-Speed',
+        accelerationScore: 90,
+        handlingScore: 80,
+        brakesScore: 81,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#f8fafc',
+      },
+      {
+        id: 'cuda_hellephant_restomod',
+        name: 'Pro-Touring 426 Hellephant SC (750 HP)',
+        upgradePrice: 68000,
+        horsepower: 750,
+        zeroToSixtySec: 3.4,
+        topSpeedKmh: 292,
+        drivetrain: 'RWD',
+        engineLayout: '7.0L Supercharged Crate HEMI + Modern Coilover Chassis',
+        accelerationScore: 99,
+        handlingScore: 89,
+        brakesScore: 92,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#f97316',
+      },
+    ],
+  },
+  {
+    id: 'honda_nsx',
+    name: 'Honda NSX (NA1 / NA2 / Type S)',
+    manufacturer: 'Honda',
+    category: 'Mid-Engine JDM Supercar',
+    price: 108000,
+    horsepower: 290,
+    zeroToSixtySec: 4.7,
+    topSpeedKmh: 280,
+    drivetrain: 'RWD',
+    engineLayout: '3.2L C32B 8,000 RPM DOHC VTEC Mid-V6',
+    enginePowerRating: 90,
+    accelerationScore: 91,
+    handlingScore: 96,
+    brakesScore: 93,
+    defaultColor: '#dc2626',
+    accentColor: '#0f172a',
+    bodyStyle: 'supercar_wedge',
+    modelArchetype: 'honda_nsx',
+    description:
+      'Ayrton Senna-tuned mid-engine Japanese supercar with F-16 jet canopy visibility, aluminum monocoque, and 8,000 RPM VTEC scream—upgradeable to the 600 HP NC1 Type S Hybrid!',
+    trims: [
+      {
+        id: 'nsx_na1',
+        name: 'NA1 NSX 3.0L VTEC (270 HP)',
+        upgradePrice: 0,
+        horsepower: 270,
+        zeroToSixtySec: 5.1,
+        topSpeedKmh: 270,
+        drivetrain: 'RWD',
+        engineLayout: '3.0L C30A 8,000 RPM VTEC V6',
+        accelerationScore: 89,
+        handlingScore: 95,
+        brakesScore: 92,
+        aeroStyle: 'sport_spoiler',
+      },
+      {
+        id: 'nsx_r_na2',
+        name: 'NA2 NSX-R Championship White (290 HP)',
+        upgradePrice: 28000,
+        horsepower: 290,
+        zeroToSixtySec: 4.6,
+        topSpeedKmh: 282,
+        drivetrain: 'RWD',
+        engineLayout: '3.2L Blueprinted C32B VTEC + Carbon Hood & Rear Wing',
+        accelerationScore: 92,
+        handlingScore: 98,
+        brakesScore: 95,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#f8fafc',
+      },
+      {
+        id: 'nsx_nc1_type_s',
+        name: 'NC1 NSX Type S SH-AWD Hybrid (600 HP)',
+        upgradePrice: 72000,
+        horsepower: 600,
+        zeroToSixtySec: 2.7,
+        topSpeedKmh: 308,
+        drivetrain: 'AWD',
+        engineLayout: '3.5L Twin-Turbo V6 + Tri-Motor Sport Hybrid SH-AWD',
+        accelerationScore: 102,
+        handlingScore: 99,
+        brakesScore: 97,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#ef4444',
+      },
+    ],
+  },
+  {
+    id: 'dodge_viper',
+    name: 'Dodge Viper (VX / ACR)',
+    manufacturer: 'Dodge',
+    category: '8.4L V10 Supercar',
+    price: 132000,
+    horsepower: 645,
+    zeroToSixtySec: 3.2,
+    topSpeedKmh: 332,
+    drivetrain: 'RWD',
+    engineLayout: '8.4L Naturally Aspirated All-Aluminum Odd-Firing V10',
+    enginePowerRating: 96,
+    accelerationScore: 99,
+    handlingScore: 95,
+    brakesScore: 96,
+    defaultColor: '#dc2626',
+    accentColor: '#f8fafc',
+    bodyStyle: 'supercar_wedge',
+    modelArchetype: 'dodge_viper',
+    description:
+      'Brutal front-mid 8.4-liter V10 serpent featuring an endless double-bubble hood, side-exit exhaust sills, and record-shattering Viper ACR Extreme downforce aero.',
+    trims: [
+      {
+        id: 'viper_srt',
+        name: 'Viper SRT 8.4L V10 (640 HP)',
+        upgradePrice: 0,
+        horsepower: 640,
+        zeroToSixtySec: 3.3,
+        topSpeedKmh: 332,
+        drivetrain: 'RWD',
+        engineLayout: '8.4L NA V10 (600 lb-ft) + 6-Speed Tremec',
+        accelerationScore: 98,
+        handlingScore: 93,
+        brakesScore: 95,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'viper_gts',
+        name: 'Viper GTS Stryker Edition (645 HP)',
+        upgradePrice: 24000,
+        horsepower: 645,
+        zeroToSixtySec: 3.2,
+        topSpeedKmh: 334,
+        drivetrain: 'RWD',
+        engineLayout: '8.4L V10 + Bilstein DampTronic Racing Stripes',
+        accelerationScore: 99,
+        handlingScore: 95,
+        brakesScore: 96,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#f8fafc',
+      },
+      {
+        id: 'viper_acr_extreme',
+        name: 'Viper ACR Extreme Aero Package (1-Ton Downforce)',
+        upgradePrice: 52000,
+        horsepower: 645,
+        zeroToSixtySec: 3.1,
+        topSpeedKmh: 290,
+        drivetrain: 'RWD',
+        engineLayout: '8.4L V10 + Carbon Ceramic Brembos & Massive Dual-Element Wing',
+        accelerationScore: 100,
+        handlingScore: 105,
+        brakesScore: 103,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#ef4444',
+      },
+    ],
+  },
+  {
+    id: 'mclaren_p1',
+    name: 'McLaren P1',
+    manufacturer: 'McLaren',
+    category: 'Hybrid Holy Trinity Hypercar',
+    price: 1850000,
+    horsepower: 903,
+    zeroToSixtySec: 2.7,
+    topSpeedKmh: 350,
+    drivetrain: 'RWD',
+    engineLayout: '3.8L M838TQ Twin-Turbo V8 + IPAS Electric E-Motor',
+    enginePowerRating: 105,
+    accelerationScore: 106,
+    handlingScore: 106,
+    brakesScore: 105,
+    defaultColor: '#f97316',
+    accentColor: '#18181b',
+    bodyStyle: 'hypercar_gt',
+    modelArchetype: 'mclaren_p1',
+    description:
+      'Iconic Papaya Orange British hypercar with boomerang LED headlights, overhead roof snorkel, sculpted side door air channels, and instant electric-filled twin-turbo V8 thrust.',
+    trims: [
+      {
+        id: 'p1_coupe',
+        name: 'McLaren P1 Coupe (903 HP)',
+        upgradePrice: 0,
+        horsepower: 903,
+        zeroToSixtySec: 2.7,
+        topSpeedKmh: 350,
+        drivetrain: 'RWD',
+        engineLayout: '3.8L Twin-Turbo V8 + 177 HP E-Motor (903 HP)',
+        accelerationScore: 106,
+        handlingScore: 106,
+        brakesScore: 105,
+        aeroStyle: 'gt_wing',
+      },
+      {
+        id: 'p1_lm',
+        name: 'McLaren P1 LM Lanzante (986 HP)',
+        upgradePrice: 550000,
+        horsepower: 986,
+        zeroToSixtySec: 2.5,
+        topSpeedKmh: 355,
+        drivetrain: 'RWD',
+        engineLayout: '4.0L Gold-Heat-Shielded Twin-Turbo V8 Hybrid',
+        accelerationScore: 110,
+        handlingScore: 109,
+        brakesScore: 108,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#fbbf24',
+      },
+      {
+        id: 'p1_gtr',
+        name: 'McLaren P1 GTR Track Spec (986 HP)',
+        upgradePrice: 780000,
+        horsepower: 986,
+        zeroToSixtySec: 2.4,
+        topSpeedKmh: 362,
+        drivetrain: 'RWD',
+        engineLayout: '3.8L Track-Calibrated V8 Hybrid + Fixed Dual-Pylon Wing',
+        accelerationScore: 112,
+        handlingScore: 112,
+        brakesScore: 110,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#16a34a',
+      },
+    ],
+  },
+  {
+    id: 'ferrari_laferrari',
+    name: 'Ferrari LaFerrari',
+    manufacturer: 'Ferrari',
+    category: 'V12 Hybrid Holy Trinity Hypercar',
+    price: 3400000,
+    horsepower: 950,
+    zeroToSixtySec: 2.6,
+    topSpeedKmh: 352,
+    drivetrain: 'RWD',
+    engineLayout: '6.3L 9,250 RPM F140FE V12 + F1 HY-KERS Electric Drive',
+    enginePowerRating: 108,
+    accelerationScore: 108,
+    handlingScore: 108,
+    brakesScore: 107,
+    defaultColor: '#dc2626',
+    accentColor: '#0f172a',
+    bodyStyle: 'hypercar_gt',
+    modelArchetype: 'ferrari_laferrari',
+    description:
+      'Maranello masterpiece screaming to 9,250 RPM with a 6.3-liter naturally aspirated V12 + F1 HY-KERS boost, razor front nose pylon, black teardrop canopy, and FXX-K Evo track spec.',
+    trims: [
+      {
+        id: 'laferrari_coupe',
+        name: 'LaFerrari Coupe (950 HP)',
+        upgradePrice: 0,
+        horsepower: 950,
+        zeroToSixtySec: 2.6,
+        topSpeedKmh: 352,
+        drivetrain: 'RWD',
+        engineLayout: '6.3L 9,250 RPM V12 + HY-KERS',
+        accelerationScore: 108,
+        handlingScore: 108,
+        brakesScore: 107,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'laferrari_aperta',
+        name: 'LaFerrari Aperta 70th Anniversary',
+        upgradePrice: 650000,
+        horsepower: 950,
+        zeroToSixtySec: 2.6,
+        topSpeedKmh: 354,
+        drivetrain: 'RWD',
+        engineLayout: '6.3L V12 HY-KERS + Carbon Livery & Exposed Roof',
+        accelerationScore: 109,
+        handlingScore: 108,
+        brakesScore: 108,
+        aeroStyle: 'sport_spoiler',
+        accentColorOverride: '#f8fafc',
+      },
+      {
+        id: 'ferrari_fxxk_evo',
+        name: 'Ferrari FXX-K Evo (1,036 HP Track)',
+        upgradePrice: 1250000,
+        horsepower: 1036,
+        zeroToSixtySec: 2.35,
+        topSpeedKmh: 368,
+        drivetrain: 'RWD',
+        engineLayout: '6.3L Straight-Pipe 9,250 RPM V12 + Twin-Profile Evo Wing & Fin',
+        accelerationScore: 114,
+        handlingScore: 115,
+        brakesScore: 113,
+        aeroStyle: 'widebody_gt',
+        accentColorOverride: '#f8fafc',
+      },
+    ],
+  },
+  {
+    id: 'pagani_huayra',
+    name: 'Pagani Huayra',
+    manufacturer: 'Pagani',
+    category: 'Italian Bespoke V12 Hypercar',
+    price: 3500000,
+    horsepower: 720,
+    zeroToSixtySec: 3.1,
+    topSpeedKmh: 383,
+    drivetrain: 'RWD',
+    engineLayout: '6.0L AMG M158 Twin-Turbo V12 (Selectable 9,000 RPM Huayra R V12)',
+    enginePowerRating: 106,
+    accelerationScore: 104,
+    handlingScore: 107,
+    brakesScore: 106,
+    defaultColor: '#cbd5e1',
+    accentColor: '#dc2626',
+    bodyStyle: 'hypercar_gt',
+    modelArchetype: 'pagani_huayra',
+    description:
+      'Horacio Pagani’s wind-carved carbo-titanium sculpture featuring leaf-stalk wing mirrors, quad active aero flaps, teardrop canopy, and the iconic central quad-titanium exhaust cluster.',
+    trims: [
+      {
+        id: 'huayra_coupe',
+        name: 'Huayra Coupe (720 HP Twin-Turbo V12)',
+        upgradePrice: 0,
+        horsepower: 720,
+        zeroToSixtySec: 3.1,
+        topSpeedKmh: 383,
+        drivetrain: 'RWD',
+        engineLayout: '6.0L AMG M158 Twin-Turbo V12 (738 lb-ft)',
+        accelerationScore: 104,
+        handlingScore: 107,
+        brakesScore: 106,
+        aeroStyle: 'stock',
+      },
+      {
+        id: 'huayra_bc',
+        name: 'Huayra BC (745 HP Carbon Aero)',
+        upgradePrice: 680000,
+        horsepower: 745,
+        zeroToSixtySec: 2.8,
+        topSpeedKmh: 383,
+        drivetrain: 'RWD',
+        engineLayout: '6.0L Twin-Turbo V12 + Xtrac 7-Speed & Fixed BC Wing',
+        accelerationScore: 108,
+        handlingScore: 111,
+        brakesScore: 109,
+        aeroStyle: 'gt_wing',
+        accentColorOverride: '#ef4444',
+      },
+      {
+        id: 'huayra_r',
+        name: 'Huayra R (838 HP 9,000 RPM NA V12)',
+        upgradePrice: 1200000,
+        horsepower: 838,
+        zeroToSixtySec: 2.45,
+        topSpeedKmh: 374,
+        drivetrain: 'RWD',
+        engineLayout: '6.0L HWA Naturally Aspirated 9,000 RPM Inconel V12',
+        accelerationScore: 113,
+        handlingScore: 115,
+        brakesScore: 113,
+        aeroStyle: 'widebody_gt',
         accentColorOverride: '#fbbf24',
       },
     ],
@@ -3000,6 +4320,7 @@ const DEFAULT_CLEARANCE_INCHES_BY_CAR: Record<string, number> = {
   cadillac_escalade_v: 8.0,
   nissan_gtr_r34: 5.5,
   lamborghini_huracan: 5.3,
+  lamborghini_aventador: 4.5,
   nissan_gtr_r34_ztune: 5.1,
   mcmurtry_speirling: 3.2,
   rimac_nevera: 4.3,
@@ -3008,6 +4329,23 @@ const DEFAULT_CLEARANCE_INCHES_BY_CAR: Record<string, number> = {
   bugatti_chiron_pur_sport: 4.3,
   bugatti_chiron_super_sport: 4.3,
   koenigsegg_jesko: 3.9,
+  reliant_robin: 5.8,
+  fiat_500_abarth: 4.8,
+  vw_beetle: 5.6,
+  mini_cooper: 5.1,
+  mazda_miata: 4.9,
+  vw_golf: 5.0,
+  subaru_wrx: 5.6,
+  ford_mustang_gt: 5.0,
+  nissan_silvia_s15: 4.9,
+  mitsubishi_evo_ix: 5.5,
+  mazda_rx7_fd: 4.6,
+  plymouth_barracuda: 5.5,
+  honda_nsx: 4.6,
+  dodge_viper: 4.8,
+  mclaren_p1: 4.1,
+  ferrari_laferrari: 4.1,
+  pagani_huayra: 4.2,
 };
 
 // Realistic 0-100 off-road capability scores (considering tire compound/sidewall, suspension travel,
@@ -3015,29 +4353,47 @@ const DEFAULT_CLEARANCE_INCHES_BY_CAR: Record<string, number> = {
 const DEFAULT_OFFROAD_SCORE_BY_CAR: Record<string, number> = {
   mcmurtry_speirling: 12,
   koenigsegg_jesko: 16,
+  mclaren_p1: 17,
+  ferrari_laferrari: 17,
+  pagani_huayra: 18,
   koenigsegg_agera_rs: 18,
   koenigsegg_regera: 18,
   bugatti_chiron_pur_sport: 21,
   bugatti_chiron_super_sport: 22,
   rimac_nevera: 24,
+  lamborghini_aventador: 25,
+  honda_nsx: 25,
+  dodge_viper: 23,
   chevy_corvette: 25,
   toyota_supra_mk5: 25,
+  mazda_rx7_fd: 25,
+  nissan_silvia_s15: 26,
   porsche_911: 26,
   bmw_m4: 27,
   toyota_supra_mk4: 27,
   nissan_gtr_r35: 28,
   lamborghini_huracan: 29,
+  ford_mustang_gt: 24,
   chevy_camaro: 23,
+  plymouth_barracuda: 26,
   nissan_gtr_r34_ztune: 30,
   nissan_gtr_r34: 33,
   dodge_challenger: 22,
   dodge_charger: 24,
+  mazda_miata: 31,
+  fiat_500_abarth: 32,
+  mini_cooper: 35,
+  vw_golf: 36,
   honda_civic: 38,
   toyota_camry: 40,
+  reliant_robin: 34,
+  vw_beetle: 48,
   porsche_cayenne_turbo_gt: 46,
   lamborghini_urus_performante: 49,
   cadillac_escalade_v: 50,
   cadillac_escalade: 54,
+  mitsubishi_evo_ix: 56,
+  subaru_wrx: 61,
   range_rover_sv: 60,
   chevy_tahoe_z71: 75,
   ford_maverick_tremor: 76,
@@ -3068,13 +4424,38 @@ const DEFAULT_OFFROAD_SCORE_BY_TRIM: Record<string, number> = {
   charger_scat_pack: 24,
   charger_hellcat_redeye: 20,
   charger_king_daytona: 19,
+  mustang_gt_50: 24,
+  mustang_dark_horse: 22,
+  mustang_shelby_gt500: 19,
+  cuda_340: 27,
+  cuda_426_hemi: 25,
+  cuda_hellephant_restomod: 22,
+  viper_acr_extreme: 18,
+  p1_gtr: 15,
+  ferrari_fxxk_evo: 15,
+  huayra_r: 15,
+  beetle_classic_1600i: 58,
+  beetle_rsi_vr6: 52,
+  golf_r_awd: 44,
+  golf_r_clubsport: 42,
+  wrx_tr: 61,
+  wrx_sti: 63,
+  wrx_sti_s209: 58,
+  evo_ix_gsr: 56,
+  evo_ix_mr: 56,
+  evo_ix_fq400: 50,
+  nsx_nc1_type_s: 32,
   civic_type_r: 31,
   camry_trd_v6: 33,
   bmw_m3_comp_xdrive: 32,
   bmw_m4_csl: 24,
   corvette_z06_z07: 21,
+  corvette_zr1: 20,
+  corvette_zr1x: 22,
   huracan_sto: 24,
   huracan_tecnica: 26,
+  aventador_svj: 21,
+  aventador_ultimae: 23,
   porsche_911_gt3_rs: 22,
   tahoe_z71_62_air: 79,
   land_cruiser_first_ed: 84,
@@ -3118,8 +4499,18 @@ export function getStreetCarOffRoadTier(offRoadScore: number): { label: string; 
 
 export function getEffectiveStreetCarSpec(
   car: StreetCarSpec,
-  trimId?: string
-): StreetCarSpec & { activeTrim: StreetCarTrimSpec; groundClearanceInches: number; offRoadScore: number } {
+  trimId?: string,
+  modConfig?: CarModConfig | null
+): StreetCarSpec & {
+  activeTrim: StreetCarTrimSpec;
+  groundClearanceInches: number;
+  offRoadScore: number;
+  downforceScore?: number;
+  weightLbs?: number;
+  pi?: number;
+  piClass?: string;
+  modTelemetry?: ModdedCarTelemetry;
+} {
   const activeTrim =
     (trimId ? car.trims.find((t) => t.id === trimId) : undefined) || car.trims[0];
   const resolvedInches =
@@ -3152,23 +4543,27 @@ export function getEffectiveStreetCarSpec(
       )
     )
   );
+  const telemetry = computeModdedCarStats(car, activeTrim, resolvedInches, resolvedOffRoadScore, modConfig);
   const clearance: 'low' | 'medium' | 'high' =
-    activeTrim.groundClearance ||
-    car.groundClearance ||
-    (resolvedInches >= 7.5 ? 'high' : resolvedInches >= 5.2 ? 'medium' : 'low');
+    telemetry.modClearanceIn >= 7.5 ? 'high' : telemetry.modClearanceIn >= 5.2 ? 'medium' : 'low';
   return {
     ...car,
-    horsepower: activeTrim.horsepower,
-    zeroToSixtySec: activeTrim.zeroToSixtySec,
-    topSpeedKmh: activeTrim.topSpeedKmh,
-    drivetrain: activeTrim.drivetrain,
+    horsepower: telemetry.modHp,
+    zeroToSixtySec: telemetry.modZeroToSixty,
+    topSpeedKmh: telemetry.modTopSpeedKmh,
+    drivetrain: telemetry.drivetrain,
     groundClearance: clearance,
-    groundClearanceInches: Number(resolvedInches.toFixed(1)),
-    offRoadScore: resolvedOffRoadScore,
+    groundClearanceInches: telemetry.modClearanceIn,
+    offRoadScore: telemetry.modOffRoadScore,
     engineLayout: activeTrim.engineLayout,
-    accelerationScore: activeTrim.accelerationScore,
-    handlingScore: activeTrim.handlingScore,
-    brakesScore: activeTrim.brakesScore,
+    accelerationScore: telemetry.modAccelScore,
+    handlingScore: telemetry.modHandling,
+    brakesScore: telemetry.modBrakes,
+    downforceScore: telemetry.modDownforce,
+    weightLbs: telemetry.modWeightLbs,
+    pi: telemetry.pi,
+    piClass: telemetry.piClass,
+    modTelemetry: telemetry,
     accentColor: activeTrim.accentColorOverride || car.accentColor,
     activeTrim,
   };
@@ -3181,6 +4576,7 @@ export interface MetroCitySaveState {
   customPaintByCar: Record<string, string>;
   unlockedTrimsByCar: Record<string, string[]>;
   activeTrimByCar: Record<string, string>;
+  carModsByCar?: Record<string, CarModConfig>;
   completedMissions: number;
   completedMissionIds: string[];
   totalEarnedCash: number;
@@ -5012,14 +6408,14 @@ export const CITY_HOUSES_CATALOG: CityHouseSpec[] = [
     price: 395000,
     passiveIncomePer30s: 3100,
     passiveIncomePerMin: 6200,
-    garageSlots: 2,
+    garageSlots: 0,
     x: -618,
     z: 1378,
     heading: -Math.PI / 2,
     spawnHeading: -Math.PI / 2,
     streetLocation: '215 W Montgomery Ave (Rockville)',
     badgeColor: '#0ea5e9',
-    description: 'Classic 2-story Montgomery County brick residence near Rockville Town Square & Shady Grove Metro.',
+    description: 'Classic 2-story downtown Rockville Town Square rowhouse near Shady Grove Metro (street parking only, no private garage).',
   },
   {
     id: 'house_midtown_townhouse',
@@ -5181,6 +6577,7 @@ export function createDefaultMetroCitySave(): MetroCitySaveState {
     customPaintByCar: {},
     unlockedTrimsByCar: defaultUnlockedTrims,
     activeTrimByCar: defaultActiveTrims,
+    carModsByCar: {},
     completedMissions: 0,
     completedMissionIds: [],
     totalEarnedCash: 5000,
@@ -5258,6 +6655,15 @@ export function normalizeMetroCitySave(rawParsed: unknown): MetroCitySaveState {
     }
   }
 
+  const carModsByCar: Record<string, CarModConfig> = {};
+  if (parsed.carModsByCar && typeof parsed.carModsByCar === 'object') {
+    for (const [carId, modVal] of Object.entries(parsed.carModsByCar).slice(0, 64)) {
+      if (typeof carId === 'string' && CITY_STREET_CARS.some((c) => c.id === carId)) {
+        carModsByCar[carId] = normalizeCarModConfig(modVal);
+      }
+    }
+  }
+
   const houseFurnishings: Record<string, string[]> = {};
   if (parsed.houseFurnishings && typeof parsed.houseFurnishings === 'object') {
     for (const [houseId, items] of Object.entries(parsed.houseFurnishings).slice(0, 64)) {
@@ -5283,6 +6689,7 @@ export function normalizeMetroCitySave(rawParsed: unknown): MetroCitySaveState {
     customPaintByCar,
     unlockedTrimsByCar,
     activeTrimByCar,
+    carModsByCar,
     completedMissions:
       typeof parsed.completedMissions === 'number'
         ? Math.max(parsed.completedMissions, completedMissionIds.length)
@@ -5334,6 +6741,13 @@ function notifyMetroCitySaveUpdated(detail?: { activeSlotId?: string }) {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new CustomEvent('metro-city-save-updated', { detail }));
+  } catch {}
+}
+
+export function requestMetroCityCloudFlush() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new Event('metro-city-flush-cloud'));
   } catch {}
 }
 
@@ -6360,6 +7774,9 @@ function getMarylandRoadGraph() {
   for (const svc of CITY_SERVICE_STATIONS) {
     connectPoiSpur(svc.x, svc.z, svc.name);
   }
+  for (const mech of CITY_MECHANIC_SHOPS) {
+    connectPoiSpur(mech.x, mech.z, mech.name);
+  }
 
   const adj: { to: number; dist: number; roadName: string; isHighway: boolean }[][] = nodes.map(() => []);
   for (const e of edges) {
@@ -7191,6 +8608,16 @@ const STATIC_MARYLAND_GPS_ENTRIES: MarylandGpsEntry[] = (() => {
       z: gz(1760),
       color: '#22d3ee',
     },
+    ...CITY_MECHANIC_SHOPS.map((ms) => ({
+      id: `gps_${ms.id}`,
+      label: `${ms.name} (Mechanic & Dyno)`,
+      address: ms.streetLocation,
+      category: 'MECHANIC',
+      icon: '🔧',
+      x: ms.x,
+      z: ms.z,
+      color: '#f97316',
+    })),
     {
       id: 'gps_rio_car_meet',
       label: 'RIO & Crown Lakefront Car Meet',
@@ -7926,7 +9353,8 @@ export function applyPlayerStreetCarVisual(
   playerCar: BuiltCar,
   spec: StreetCarSpec,
   customColorHex?: string,
-  activeTrimId?: string
+  activeTrimId?: string,
+  modConfig?: CarModConfig | null
 ): void {
   const existingOverlay = playerCar.root.getObjectByName('city_street_car_overlay');
   if (existingOverlay) {
@@ -7946,7 +9374,7 @@ export function applyPlayerStreetCarVisual(
     }
   });
 
-  const effective = getEffectiveStreetCarSpec(spec, activeTrimId);
+  const effective = getEffectiveStreetCarSpec(spec, activeTrimId, modConfig);
   const trim = effective.activeTrim;
   const archetype = spec.modelArchetype;
 
@@ -7957,22 +9385,48 @@ export function applyPlayerStreetCarVisual(
   const isRetro = gfxPreset.id === 'retro' || gfxPreset.id === 'retro_pixel';
   const isFastMat = isRetro || gfxPreset.id === 'low' || gfxPreset.id === 'dynamic_conservative';
 
-  const paintColor = new THREE.Color(customColorHex || spec.defaultColor);
+  const paintFinish = modConfig?.appearance?.paintFinish || 'gloss';
+  const windowTint = modConfig?.appearance?.windowTint || 'clear';
+  const basePaintColor = new THREE.Color(customColorHex || spec.defaultColor);
+  const paintColor = paintFinish === 'carbon' ? new THREE.Color(0x16181d) : basePaintColor;
   const accentColor = new THREE.Color(effective.accentColor);
+
+  const bodyMetalness =
+    paintFinish === 'chrome'
+      ? 0.98
+      : paintFinish === 'metallic'
+      ? 0.86
+      : paintFinish === 'matte'
+      ? 0.14
+      : paintFinish === 'carbon'
+      ? 0.44
+      : 0.36;
+  const bodyRoughness =
+    paintFinish === 'chrome'
+      ? 0.04
+      : paintFinish === 'metallic'
+      ? 0.16
+      : paintFinish === 'matte'
+      ? 0.72
+      : paintFinish === 'carbon'
+      ? 0.30
+      : 0.08;
+  const bodyClearcoat =
+    paintFinish === 'matte' ? 0.08 : paintFinish === 'carbon' ? 0.65 : 1.0;
 
   const bodyMat: THREE.Material = isFastMat
     ? new THREE.MeshLambertMaterial({ color: paintColor, flatShading: isRetro })
     : new THREE.MeshPhysicalMaterial({
         color: paintColor,
-        normalMap: getCarPaintFlakeNormalTexture(),
-        normalScale: new THREE.Vector2(0.015, 0.015),
-        metalness: 0.68,
-        roughness: 0.14,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.02,
+        normalMap: paintFinish === 'matte' ? null : getCarPaintFlakeNormalTexture(),
+        normalScale: new THREE.Vector2(paintFinish === 'metallic' ? 0.024 : 0.014, paintFinish === 'metallic' ? 0.024 : 0.014),
+        metalness: bodyMetalness,
+        roughness: bodyRoughness,
+        clearcoat: bodyClearcoat,
+        clearcoatRoughness: paintFinish === 'matte' ? 0.65 : 0.02,
         ior: 1.52,
         reflectivity: 1.0,
-        envMapIntensity: 1.78,
+        envMapIntensity: paintFinish === 'chrome' ? 2.15 : paintFinish === 'matte' ? 0.75 : 1.78,
       });
   const accentMat: THREE.Material = isFastMat
     ? new THREE.MeshLambertMaterial({ color: accentColor, flatShading: isRetro })
@@ -7984,16 +9438,18 @@ export function applyPlayerStreetCarVisual(
         clearcoatRoughness: 0.03,
         envMapIntensity: 1.55,
       });
+  const glassHex =
+    windowTint === 'limo' ? 0x020306 : windowTint === 'smoke' ? 0x090f1c : 0x16243a;
   const glassMat: THREE.Material = isFastMat
-    ? new THREE.MeshLambertMaterial({ color: 0x0a1120, flatShading: isRetro })
+    ? new THREE.MeshLambertMaterial({ color: glassHex, flatShading: isRetro })
     : new THREE.MeshPhysicalMaterial({
-        color: 0x05080f,
-        metalness: 0.2,
+        color: glassHex,
+        metalness: windowTint === 'limo' ? 0.12 : 0.24,
         roughness: 0.025,
         clearcoat: 1.0,
         clearcoatRoughness: 0.012,
         reflectivity: 1.0,
-        envMapIntensity: 1.9,
+        envMapIntensity: windowTint === 'limo' ? 1.5 : 1.9,
       });
   const carbonMat: THREE.Material = isFastMat
     ? new THREE.MeshLambertMaterial({ color: 0x16181d, flatShading: isRetro })
@@ -8063,24 +9519,50 @@ export function applyPlayerStreetCarVisual(
     (playerCar.tailLight.material as THREE.MeshBasicMaterial) ||
     new THREE.MeshBasicMaterial({ color: 0xff1e1e });
 
-  // Build sculpted real-world automotive body + signature lights/grilles/wings/wheels
-  const dim = buildSculptedStreetCarBody(overlay, archetype, trim.id, trim.aeroStyle, {
-    bodyMat,
-    accentMat,
-    glassMat,
-    carbonMat,
-    darkGrilleMat,
-    chromeMat,
-    goldMat,
-    rotorMat,
-    headMat,
-    yellowDrlMat,
-    amberMat,
-    brakeMat,
-    leftAmberMat: new THREE.MeshBasicMaterial({ color: 0x2b1504 }),
-    rightAmberMat: new THREE.MeshBasicMaterial({ color: 0x2b1504 }),
-  });
+  const sanitizedVisualMod: CarModConfig | undefined = modConfig
+    ? (() => {
+        const caps = getCarModCapabilities(spec, trim);
+        const norm = normalizeCarModConfig(modConfig);
+        for (const k of Object.keys(norm.parts) as (keyof typeof norm.parts)[]) {
+          const allowed = caps.allowedByCategory[k] || [];
+          if (!allowed.includes(norm.parts[k])) {
+            (norm.parts as unknown as Record<string, string>)[k] = 'stock';
+          }
+        }
+        norm.tuning.rideHeightOffsetIn = Math.max(
+          caps.rideHeightRange[0],
+          Math.min(caps.rideHeightRange[1], norm.tuning.rideHeightOffsetIn)
+        );
+        return norm;
+      })()
+    : undefined;
 
+  // Build sculpted real-world automotive body + signature lights/grilles/wings/wheels + mods
+  const dim = buildSculptedStreetCarBody(
+    overlay,
+    archetype,
+    trim.id,
+    trim.aeroStyle,
+    {
+      bodyMat,
+      accentMat,
+      glassMat,
+      carbonMat,
+      darkGrilleMat,
+      chromeMat,
+      goldMat,
+      rotorMat,
+      headMat,
+      yellowDrlMat,
+      amberMat,
+      brakeMat,
+      leftAmberMat: new THREE.MeshBasicMaterial({ color: 0x2b1504 }),
+      rightAmberMat: new THREE.MeshBasicMaterial({ color: 0x2b1504 }),
+    },
+    sanitizedVisualMod
+  );
+
+  const chassisTarget = (overlay.userData.streetChassisGroup as THREE.Group) || overlay;
   const carWidth = dim.width;
   const carLen = dim.length;
   const lowerH = dim.lowerH;
@@ -8088,7 +9570,6 @@ export function applyPlayerStreetCarVisual(
   const cabinZ = dim.cabinZ;
   const baseChassisY = dim.baseY;
   const frontZ = -carLen * 0.49;
-  const rearZ = carLen * 0.49;
 
   // 4. Functional Front & Rear Amber Turn Signal Lenses + Brake Light Connectors
   const { key: sculptKey } = resolveStreetCarSilhouette(archetype, trim.id, trim.aeroStyle);
@@ -8099,25 +9580,25 @@ export function applyPlayerStreetCarVisual(
   const frontSigL = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.048, 0.045), leftAmberMat);
   frontSigL.rotation.y = fSigPosL.yaw;
   frontSigL.position.set(fSigPosL.x, fSigPosL.y, fSigPosL.z + 0.008);
-  overlay.add(frontSigL);
+  chassisTarget.add(frontSigL);
 
   const fSigPosR = evalFasciaAnchor(sculptKey, dim, 1, 0.84, 0.72, 'front');
   const frontSigR = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.048, 0.045), rightAmberMat);
   frontSigR.rotation.y = fSigPosR.yaw;
   frontSigR.position.set(fSigPosR.x, fSigPosR.y, fSigPosR.z + 0.008);
-  overlay.add(frontSigR);
+  chassisTarget.add(frontSigR);
 
   const rSigPosL = evalFasciaAnchor(sculptKey, dim, -1, 0.83, 0.72, 'rear');
   const rearSigL = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.055, 0.045), leftAmberMat);
   rearSigL.rotation.y = rSigPosL.yaw;
   rearSigL.position.set(rSigPosL.x, rSigPosL.y, rSigPosL.z);
-  overlay.add(rearSigL);
+  chassisTarget.add(rearSigL);
 
   const rSigPosR = evalFasciaAnchor(sculptKey, dim, 1, 0.83, 0.72, 'rear');
   const rearSigR = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.055, 0.045), rightAmberMat);
   rearSigR.rotation.y = rSigPosR.yaw;
   rearSigR.position.set(rSigPosR.x, rSigPosR.y, rSigPosR.z);
-  overlay.add(rearSigR);
+  chassisTarget.add(rearSigR);
 
   // 5. Emergency Police Strobe Lightbar on Roof & Grille Strobes
   const sirenRedMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
@@ -8204,18 +9685,18 @@ export function applyPlayerStreetCarVisual(
     pad.position.set(side * carWidth * 0.26, lowerH * 0.18, -0.05);
     pushBumper.add(pad);
   }
-  overlay.add(pushBumper);
+  chassisTarget.add(pushBumper);
 
   // Hidden High-Power Grille Strobes
   const grilleRed = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.07, 0.05), sirenRedMat);
   grilleRed.position.set(-carWidth * 0.24, baseChassisY + lowerH * 0.45, frontZ - 0.03);
-  overlay.add(grilleRed);
+  chassisTarget.add(grilleRed);
 
   const grilleBlue = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.07, 0.05), sirenBlueMat);
   grilleBlue.position.set(carWidth * 0.24, baseChassisY + lowerH * 0.45, frontZ - 0.03);
-  overlay.add(grilleBlue);
+  chassisTarget.add(grilleBlue);
 
-  overlay.add(roofBarGroup);
+  chassisTarget.add(roofBarGroup);
 
   // 6. Police Cruiser Door, Hood & Trunk Livery Decals ("POLICE")
   const policeCanvas = document.createElement('canvas');
@@ -8276,31 +9757,31 @@ export function applyPlayerStreetCarVisual(
   decalLeft.rotation.y = -Math.PI / 2;
   decalLeft.position.set(-sideOffset, baseChassisY + lowerH * 0.56, 0.05);
   decalLeft.visible = false;
-  overlay.add(decalLeft);
+  chassisTarget.add(decalLeft);
 
   const decalRight = new THREE.Mesh(decalGeom, policeDecalMat);
   decalRight.name = 'police_decal_right';
   decalRight.rotation.y = Math.PI / 2;
   decalRight.position.set(sideOffset, baseChassisY + lowerH * 0.56, 0.05);
   decalRight.visible = false;
-  overlay.add(decalRight);
+  chassisTarget.add(decalRight);
 
   const hoodDecal = new THREE.Mesh(new THREE.PlaneGeometry(decalW * 0.85, decalH * 0.85), policeDecalMat);
   hoodDecal.name = 'police_decal_hood';
   hoodDecal.rotation.x = -Math.PI / 2;
   hoodDecal.position.set(0, baseChassisY + lowerH * 0.99, -carLen * 0.26);
   hoodDecal.visible = false;
-  overlay.add(hoodDecal);
+  chassisTarget.add(hoodDecal);
 
   const trunkDecal = new THREE.Mesh(new THREE.PlaneGeometry(decalW * 0.65, decalH * 0.65), policeDecalMat);
   trunkDecal.name = 'police_decal_trunk';
   trunkDecal.position.set(0, baseChassisY + lowerH * 0.88, carLen * 0.44);
   trunkDecal.visible = false;
-  overlay.add(trunkDecal);
+  chassisTarget.add(trunkDecal);
 
   // Functional 3D Player Headlights (SpotLight + front bounce fill + volumetric beam cones)
   const playerHeadlightRig = attachPlayerHeadlightRig(
-    overlay,
+    chassisTarget,
     baseChassisY + lowerH * 0.64,
     frontZ,
     carWidth * 0.34,

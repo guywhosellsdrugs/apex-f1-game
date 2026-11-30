@@ -14,6 +14,9 @@ import {
   rtdb,
   isFirebaseConfigured,
   getPersistentClientUid,
+  isFirestoreQuotaError,
+  isFirestoreWriteQuotaPaused,
+  markFirestoreQuotaExhausted,
 } from './firebase';
 import {
   doc,
@@ -115,6 +118,7 @@ export class MultiplayerService {
   private pollInterval: any = null;
   private isConnecting: boolean = false;
   private lastTelemetryPost: number = 0;
+  private lastFirestoreTelemetryPost: number = 0;
   private firestoreUnsub: Unsubscribe | null = null;
   private telemetryUnsub: Unsubscribe | null = null;
   private activeMode: 'server' | 'firebase' = 'server';
@@ -413,15 +417,21 @@ export class MultiplayerService {
     };
 
     // 1. Try Firestore
-    try {
-      await setDoc(doc(db, 'rooms', code), newRoom);
-      this.currentRoom = newRoom;
-      this.subscribeFirestoreRoom(code);
-      this.notifyRoom();
-      this.postToBroadcast({ type: 'room_sync', room: this.currentRoom });
-      return { success: true, code };
-    } catch (err) {
-      console.warn('[Multiplayer] Firestore room create failed:', err);
+    if (!isFirestoreWriteQuotaPaused()) {
+      try {
+        await setDoc(doc(db, 'rooms', code), newRoom);
+        this.currentRoom = newRoom;
+        this.subscribeFirestoreRoom(code);
+        this.notifyRoom();
+        this.postToBroadcast({ type: 'room_sync', room: this.currentRoom });
+        return { success: true, code };
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExhausted();
+        } else {
+          console.warn('[Multiplayer] Firestore room create failed:', err);
+        }
+      }
     }
 
     // 2. Try Realtime Database
@@ -727,29 +737,41 @@ export class MultiplayerService {
 
     try {
       const roomRef = doc(db, 'rooms', code);
-      this.firestoreUnsub = onSnapshot(roomRef, (snapshot) => {
-        if (!snapshot.exists()) return;
-        const data = snapshot.data() as RoomPublicState;
-        const wasLobby = this.currentRoom?.status === 'lobby';
-        this.currentRoom = data;
-        this.notifyRoom();
+      this.firestoreUnsub = onSnapshot(
+        roomRef,
+        (snapshot) => {
+          if (!snapshot.exists()) return;
+          const data = snapshot.data() as RoomPublicState;
+          const wasLobby = this.currentRoom?.status === 'lobby';
+          this.currentRoom = data;
+          this.notifyRoom();
 
-        if (wasLobby && data.status === 'racing') {
-          this.raceStartListeners.forEach((cb) => cb(this.currentRoom!));
-          this.postToBroadcast({ type: 'race_starting', room: this.currentRoom });
+          if (wasLobby && data.status === 'racing') {
+            this.raceStartListeners.forEach((cb) => cb(this.currentRoom!));
+            this.postToBroadcast({ type: 'race_starting', room: this.currentRoom });
+          }
+        },
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
         }
-      });
+      );
 
       // Realtime listener for peer telemetry in serverless cloud mode
       const telemetryCol = collection(db, 'rooms', code, 'telemetry');
-      this.telemetryUnsub = onSnapshot(telemetryCol, (snapshot) => {
-        snapshot.docChanges().forEach((change) => {
-          const data = change.doc.data();
-          if (data && data.playerId && data.playerId !== this.localPlayerId) {
-            this.telemetryListeners.forEach((cb) => cb(data as any));
-          }
-        });
-      });
+      this.telemetryUnsub = onSnapshot(
+        telemetryCol,
+        (snapshot) => {
+          snapshot.docChanges().forEach((change) => {
+            const data = change.doc.data();
+            if (data && data.playerId && data.playerId !== this.localPlayerId) {
+              this.telemetryListeners.forEach((cb) => cb(data as any));
+            }
+          });
+        },
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+        }
+      );
     } catch {}
   }
 
@@ -810,10 +832,10 @@ export class MultiplayerService {
       this.notifyRoom();
       this.postToBroadcast({ type: 'room_sync', room: this.currentRoom });
 
-      if (this.activeMode === 'firebase') {
-        try {
-          updateDoc(doc(db, 'rooms', this.currentRoom.code), settings);
-        } catch {}
+      if (this.activeMode === 'firebase' && !isFirestoreWriteQuotaPaused()) {
+        updateDoc(doc(db, 'rooms', this.currentRoom.code), settings).catch((err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+        });
       }
     }
   }
@@ -840,10 +862,10 @@ export class MultiplayerService {
       this.notifyRoom();
       this.postToBroadcast({ type: 'room_sync', room: this.currentRoom });
 
-      if (this.activeMode === 'firebase') {
-        try {
-          updateDoc(doc(db, 'rooms', this.currentRoom.code), { players: updatedPlayers });
-        } catch {}
+      if (this.activeMode === 'firebase' && !isFirestoreWriteQuotaPaused()) {
+        updateDoc(doc(db, 'rooms', this.currentRoom.code), { players: updatedPlayers }).catch((err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+        });
       }
     }
   }
@@ -866,9 +888,11 @@ export class MultiplayerService {
       this.postToBroadcast({ type: 'race_starting', room: this.currentRoom });
 
       if (this.activeMode === 'firebase') {
-        try {
-          updateDoc(doc(db, 'rooms', this.currentRoom.code), { status: 'racing' });
-        } catch {}
+        if (!isFirestoreWriteQuotaPaused()) {
+          updateDoc(doc(db, 'rooms', this.currentRoom.code), { status: 'racing' }).catch((err) => {
+            if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+          });
+        }
         if (rtdb) {
           try {
             rtdbUpdate(rtdbRef(rtdb, `rooms/${this.currentRoom.code}`), { status: 'racing' });
@@ -904,7 +928,7 @@ export class MultiplayerService {
       // 2. BroadcastChannel for zero-latency 60fps local sync across tabs
       this.postToBroadcast({ type: 'peer_telemetry', payload });
 
-      // 3. Network telemetry throttled to 75ms for high fluidity
+      // 3. Network telemetry throttled to 75ms for server, 600ms for Firestore to stay well inside free-tier write quotas
       const now = Date.now();
       if (now - this.lastTelemetryPost > 75) {
         this.lastTelemetryPost = now;
@@ -924,11 +948,11 @@ export class MultiplayerService {
               }
             })
             .catch(() => {});
-        } else {
-          // Firebase Serverless Telemetry
-          try {
-            setDoc(doc(db, 'rooms', this.currentRoom.code, 'telemetry', this.localPlayerId), payload);
-          } catch {}
+        } else if (!isFirestoreWriteQuotaPaused() && now - this.lastFirestoreTelemetryPost >= 600) {
+          this.lastFirestoreTelemetryPost = now;
+          setDoc(doc(db, 'rooms', this.currentRoom.code, 'telemetry', this.localPlayerId), payload).catch((err) => {
+            if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+          });
         }
       }
     }
@@ -976,12 +1000,12 @@ export class MultiplayerService {
     this.chatListeners.forEach((cb) => cb(newMsg));
     this.postToBroadcast({ type: 'chat_broadcast', payload: newMsg });
 
-    if (this.activeMode === 'firebase') {
+    if (this.activeMode === 'firebase' && !isFirestoreWriteQuotaPaused()) {
       const existingChat = this.currentRoom.chat || [];
       const updatedChat = [...existingChat.slice(-30), newMsg];
-      try {
-        updateDoc(doc(db, 'rooms', this.currentRoom.code), { chat: updatedChat });
-      } catch {}
+      updateDoc(doc(db, 'rooms', this.currentRoom.code), { chat: updatedChat }).catch((err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+      });
     }
   }
 
@@ -997,10 +1021,10 @@ export class MultiplayerService {
       }).catch(() => {});
 
       // Close on Firebase
-      if (this.activeMode === 'firebase') {
-        try {
-          updateDoc(doc(db, 'rooms', code), { status: 'finished' });
-        } catch {}
+      if (this.activeMode === 'firebase' && !isFirestoreWriteQuotaPaused()) {
+        updateDoc(doc(db, 'rooms', code), { status: 'finished' }).catch((err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+        });
       }
 
       this.postToBroadcast({ type: 'room_closed', code, reason });
@@ -1040,11 +1064,11 @@ export class MultiplayerService {
         body: JSON.stringify({ playerId: this.localPlayerId }),
       }).catch(() => {});
 
-      if (this.activeMode === 'firebase') {
-        try {
-          const remaining = (this.currentRoom.players || []).filter((p) => p.id !== this.localPlayerId);
-          updateDoc(doc(db, 'rooms', code), { players: remaining });
-        } catch {}
+      if (this.activeMode === 'firebase' && !isFirestoreWriteQuotaPaused()) {
+        const remaining = (this.currentRoom.players || []).filter((p) => p.id !== this.localPlayerId);
+        updateDoc(doc(db, 'rooms', code), { players: remaining }).catch((err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+        });
       }
     }
 

@@ -999,6 +999,68 @@ export function buildGaithersburgDistrict(ctx: GaithersburgBuilderContext): void
     sceneryGroup.add(kgaiSign);
     cityBuildings.push({ minX: gx(349), maxX: gx(379), minZ: gz(1975), maxZ: gz(2013), height: 14, stories: 1, name: 'Montgomery County Airpark (KGAI) Hangar' });
 
+    // Apex Customs & Dyno Tuning (Open drive-through performance & alignment bay at gx(280), gz(1960))
+    {
+      const mechGroup = new THREE.Group();
+      mechGroup.position.set(gx(280), 0.25, gz(1960));
+      mechGroup.rotation.y = -0.1;
+
+      const mechPad = new THREE.Mesh(new THREE.PlaneGeometry(18, 15), streetAsphaltMat);
+      mechPad.rotation.x = -Math.PI / 2;
+      mechPad.position.y = -0.005;
+      mechGroup.add(mechPad);
+
+      const postMat = makeCityMat({ color: 0x334155, metalness: 0.72, roughness: 0.35 });
+      const orangeAccentMat = makeCityMat({ color: 0xf97316, metalness: 0.45, roughness: 0.32 });
+      const darkRoofMat = makeCityMat({ color: 0x0f172a, roughness: 0.55, metalness: 0.35 });
+      for (const [px, pz] of [
+        [-6.8, -5.2],
+        [6.8, -5.2],
+        [-6.8, 5.2],
+        [6.8, 5.2],
+      ]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.4, 0.45), postMat);
+        post.position.set(px, 2.7, pz);
+        mechGroup.add(post);
+      }
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.65, 11.6), darkRoofMat);
+      canopy.position.set(0, 5.55, 0);
+      mechGroup.add(canopy);
+      const fascia = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.35, 11.9), orangeAccentMat);
+      fascia.position.set(0, 5.15, 0);
+      mechGroup.add(fascia);
+
+      const mechSignF = new THREE.Mesh(
+        new THREE.BoxGeometry(11.6, 1.5, 0.32),
+        makeTextSignMat(['APEX CUSTOMS · MECHANIC & DYNO', 'PERFORMANCE PARTS · FORZA TUNING'], '#090d16', '#fb923c', '#f97316')
+      );
+      mechSignF.position.set(0, 6.45, 5.65);
+      mechGroup.add(mechSignF);
+      const mechSignB = mechSignF.clone();
+      mechSignB.position.set(0, 6.45, -5.65);
+      mechGroup.add(mechSignB);
+
+      // Dyno roller strips recessed into bay floor
+      const dynoMat = makeCityMat({ color: 0x1e293b, metalness: 0.8, roughness: 0.3 });
+      for (const dz of [-1.45, 1.45]) {
+        const roller = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.04, 0.72), dynoMat);
+        roller.position.set(0, 0.02, dz);
+        mechGroup.add(roller);
+      }
+      const toolChest = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.35, 2.6), orangeAccentMat);
+      toolChest.position.set(-7.6, 0.68, 0);
+      mechGroup.add(toolChest);
+
+      const mechRingMat = new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+      disposables.push(mechRingMat);
+      const mechRing = new THREE.Mesh(new THREE.RingGeometry(3.2, 4.1, 24), mechRingMat);
+      mechRing.rotation.x = -Math.PI / 2;
+      mechRing.position.set(0, 0.04, 0);
+      mechGroup.add(mechRing);
+
+      sceneryGroup.add(mechGroup);
+    }
+
     drawGaithParkingLot(gx(162), gz(2176), 72, 36, 0);
     const fhBrick = makeBrickFacadeMat('#7c2d12', '#f8fafc', '#fde047', 8, 1, false);
     const fhTrimMat = makeCityMat({ color: 0xe2e8f0, roughness: 0.6 });

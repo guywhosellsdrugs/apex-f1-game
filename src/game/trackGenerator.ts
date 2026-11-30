@@ -8,6 +8,7 @@ import {
   renderMarylandRoadSpecs,
   isOnMarylandPavedSurface,
   distSqPointToSeg,
+  CITY_MECHANIC_SHOPS,
 } from './marylandRoadNetwork';
 import {
   CityBuildingBox,
@@ -2733,6 +2734,15 @@ function generateCityDrivingTrack(circuit: CircuitInfo, quality?: GraphicsQualit
         for (let i = 0; i < CITY_SERVICE_STATIONS.length; i++) {
           const st = CITY_SERVICE_STATIONS[i];
           if (Math.abs(pos.x - st.x) < 16 && Math.abs(pos.z - st.z) < 16 && (pos.x - st.x) ** 2 + (pos.z - st.z) ** 2 <= 225.0) {
+            onDrivewayOrStation = true;
+            break;
+          }
+        }
+      }
+      if (!onDrivewayOrStation) {
+        for (let i = 0; i < CITY_MECHANIC_SHOPS.length; i++) {
+          const ms = CITY_MECHANIC_SHOPS[i];
+          if (Math.abs(pos.x - ms.x) < 16 && Math.abs(pos.z - ms.z) < 16 && (pos.x - ms.x) ** 2 + (pos.z - ms.z) ** 2 <= 256.0) {
             onDrivewayOrStation = true;
             break;
           }

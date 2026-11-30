@@ -8,7 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { CircuitInfo, CameraView, SeasonState, Driver, Team, TelemetryData } from '../types/racing';
 import { DRIVERS, TEAMS } from '../constants/f1Data';
-import { buildF1Car } from '../game/carBuilder';
+import { buildF1Car, BuiltCar } from '../game/carBuilder';
 import { generateTrack } from '../game/trackGenerator';
 import { buildPracticeRacingLine, PracticeLineCoachData, BuiltRacingLine } from '../game/racingLineBuilder';
 import { PhysicsEngine } from '../game/physicsEngine';
@@ -29,6 +29,8 @@ import {
   CITY_SPORTS_CATALOG,
   CITY_SERVICE_STATIONS,
   CITY_CAR_MEET_ZONES,
+  CITY_MECHANIC_SHOPS,
+  applyPlayerStreetCarVisual,
   getEffectiveStreetCarSpec,
   StreetCarFilterBucket,
   getStreetCarCategoryBucket,
@@ -38,7 +40,14 @@ import {
   snapWorldPointToNearestRoad,
   MarylandGpsEntry,
   GpsManeuverType,
+  requestMetroCityCloudFlush,
 } from '../game/cityTrafficBuilder';
+import {
+  COSMETIC_PRICES,
+  createDefaultCarModConfig,
+  evaluateAppearancePatchCost,
+  normalizeCarModConfig,
+} from '../game/carMods';
 import {
   createTireSpraySystem,
   createAtmosphericWeatherSystem,
@@ -60,6 +69,7 @@ import { SportsMinigame } from './SportsMinigame';
 import { OutdoorFieldJobModal } from './InteriorMiniGames';
 import { flushSportsSeasonsStorage } from '../game/sportsSeasons';
 import { MarylandGoogleMapModal } from './MarylandGoogleMapModal';
+import { MechanicShopOverlay, MechanicCamAngle } from './MechanicShopOverlay';
 import { multiplayerService, RoomPublicState } from '../services/multiplayerService';
 import { recordCircuitLapTime } from '../services/firebase';
 import {
@@ -367,6 +377,22 @@ export const RaceView: React.FC<RaceViewProps> = ({
   const [showCityGarageModal, setShowCityGarageModal] = useState<boolean>(false);
   const [cityGarageModalTab, setCityGarageModalTab] = useState<'my_garage' | 'dealership' | 'real_estate'>('my_garage');
   const [showCityTabletModal, setShowCityTabletModal] = useState<boolean>(false);
+  const [showMechanicShopModal, setShowMechanicShopModal] = useState<boolean>(false);
+  const [mechanicShopVenue, setMechanicShopVenue] = useState<{
+    name: string;
+    brand?: string;
+    streetLocation?: string;
+  } | null>(null);
+  const openMechanicWorkshop = useCallback(
+    (venue?: { name: string; brand?: string; streetLocation?: string } | null) => {
+      setMechanicShopVenue(venue ?? null);
+      setShowCityTabletModal(false);
+      setShowCityGarageModal(false);
+      setGarageCamAngle('front34');
+      setShowMechanicShopModal(true);
+    },
+    []
+  );
   const [cityTabletTab, setCityTabletTab] = useState<
     'police' | 'missions' | 'jobs' | 'heists' | 'houses' | 'garage' | 'dealership' | 'graphics'
   >('police');
@@ -523,14 +549,24 @@ export const RaceView: React.FC<RaceViewProps> = ({
     cameraViewRef.current = cameraView;
   }, [cameraView]);
 
-  const [garageCamAngle, setGarageCamAngle] = useState<'front34' | 'front' | 'side' | 'rear' | 'orbit'>('front34');
+  const [garageCamAngle, setGarageCamAngle] = useState<MechanicCamAngle>('front34');
   const isGarageShowroomOpenRef = useRef<boolean>(false);
-  const garageCamAngleRef = useRef<'front34' | 'front' | 'side' | 'rear' | 'orbit'>('front34');
+  const isMechanicMinigameOpenRef = useRef<boolean>(false);
+  const isMechanicWorkbenchOpenRef = useRef<boolean>(false);
+  const isInspectingCustomerBayRef = useRef<boolean>(false);
+  const garageCamAngleRef = useRef<MechanicCamAngle>('front34');
   useEffect(() => {
     const isModalOpen = showCityTabletModal || showCityGarageModal;
-    isGarageShowroomOpenRef.current =
-      Boolean(isCityDrivingMode && isModalOpen && (cityTabletTab === 'garage' || cityTabletTab === 'dealership'));
-  }, [isCityDrivingMode, showCityTabletModal, showCityGarageModal, cityTabletTab]);
+    isMechanicWorkbenchOpenRef.current = Boolean(isCityDrivingMode && showMechanicShopModal);
+    isGarageShowroomOpenRef.current = Boolean(
+      isCityDrivingMode &&
+        (isModalOpen && (cityTabletTab === 'garage' || cityTabletTab === 'dealership'))
+    );
+    if (!showMechanicShopModal) {
+      isMechanicMinigameOpenRef.current = false;
+      isInspectingCustomerBayRef.current = false;
+    }
+  }, [isCityDrivingMode, showMechanicShopModal, showCityTabletModal, showCityGarageModal, cityTabletTab]);
   useEffect(() => {
     garageCamAngleRef.current = garageCamAngle;
   }, [garageCamAngle]);
@@ -1364,18 +1400,26 @@ export const RaceView: React.FC<RaceViewProps> = ({
     const renderLoop = (time: number) => {
       animFrameId = requestAnimationFrame(renderLoop);
 
-      // FULLSCREEN MINIGAME GPU SUSPEND: Skip all 3D scene/shadow/reflection GPU draw calls until player exits
+      // FULLSCREEN MINIGAME & GARAGE WORKBENCH GPU SUSPEND: Skip all 3D scene/car draw calls until player exits
       const inFullscreenMinigame = Boolean(
-        physics.cityPursuitStats.activeBankMinigameTarget ||
+        isMechanicMinigameOpenRef.current ||
+          isMechanicWorkbenchOpenRef.current ||
+          physics.cityPursuitStats.activeBankMinigameTarget ||
           physics.cityPursuitStats.activeLockpickTarget ||
           physics.cityPursuitStats.activeSportsMinigame ||
           physics.cityPursuitStats.activeOutdoorSkillMinigame
       );
       if (inFullscreenMinigame) {
+        if (isMechanicWorkbenchOpenRef.current || isMechanicMinigameOpenRef.current) {
+          playerCar.root.visible = false;
+        }
         lastTime = time;
         lastFpsSampleTime = time;
         fpsSampleFrames = 0;
         return;
+      }
+      if (!playerCar.root.visible && cameraViewRef.current !== 'cockpit') {
+        playerCar.root.visible = true;
       }
 
       frameCount++;
@@ -1818,27 +1862,36 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
       const activeView = cameraViewRef.current;
       if (isGarageShowroomOpenRef.current) {
+        const focusPos = carPos;
+        const focusFwd = forward;
         const rightVec = scratchGarageRight.set(Math.cos(heading), 0, -Math.sin(heading));
+
         const gAngle = garageCamAngleRef.current;
         if (gAngle === 'front') {
-          targetCamPos.copy(carPos).addScaledVector(forward, 4.9).addScaledVector(up, 1.15);
+          targetCamPos.copy(focusPos).addScaledVector(focusFwd, 4.9).addScaledVector(up, 1.15);
         } else if (gAngle === 'side') {
-          targetCamPos.copy(carPos).addScaledVector(rightVec, 5.2).addScaledVector(forward, 0.4).addScaledVector(up, 1.35);
+          targetCamPos.copy(focusPos).addScaledVector(rightVec, 5.2).addScaledVector(focusFwd, 0.4).addScaledVector(up, 1.35);
         } else if (gAngle === 'rear') {
-          targetCamPos.copy(carPos).addScaledVector(forward, -4.8).addScaledVector(rightVec, 2.2).addScaledVector(up, 1.45);
+          targetCamPos.copy(focusPos).addScaledVector(focusFwd, -4.8).addScaledVector(rightVec, 2.2).addScaledVector(up, 1.45);
+        } else if (gAngle === 'wheel') {
+          targetCamPos.copy(focusPos).addScaledVector(rightVec, 3.05).addScaledVector(focusFwd, 1.45).addScaledVector(up, 0.58);
         } else if (gAngle === 'orbit') {
           const orbitAng = time * 0.00055;
           targetCamPos
-            .copy(carPos)
-            .addScaledVector(forward, Math.cos(orbitAng) * 5.0)
+            .copy(focusPos)
+            .addScaledVector(focusFwd, Math.cos(orbitAng) * 5.0)
             .addScaledVector(rightVec, Math.sin(orbitAng) * 5.0)
             .addScaledVector(up, 1.45);
         } else {
           // Default 'front34': showcases front grille, LED headlights & hood crown clearly
-          targetCamPos.copy(carPos).addScaledVector(forward, 4.5).addScaledVector(rightVec, 2.35).addScaledVector(up, 1.42);
+          targetCamPos.copy(focusPos).addScaledVector(focusFwd, 4.5).addScaledVector(rightVec, 2.35).addScaledVector(up, 1.42);
         }
-        // Aim slightly below car center so the vehicle projects cleanly in the upper unobstructed viewport above the bottom Garage dock
-        targetLook.copy(carPos).addScaledVector(up, -0.45);
+        // Aim slightly below car center so the vehicle projects cleanly in the upper unobstructed viewport above the bottom dock
+        if (gAngle === 'wheel') {
+          targetLook.copy(focusPos).addScaledVector(focusFwd, 0.85).addScaledVector(up, -0.18);
+        } else {
+          targetLook.copy(focusPos).addScaledVector(up, -0.45);
+        }
       } else if (activeView === 'chase') {
         const camLift = 2.65 + cornerIntensity * 0.35;
         targetCamPos.copy(carPos).addScaledVector(forward, -7.2).addScaledVector(up, camLift);
@@ -2570,6 +2623,10 @@ export const RaceView: React.FC<RaceViewProps> = ({
           return;
         }
         if (e.key === 'Escape') {
+          setShowMechanicShopModal(false);
+          setMechanicShopVenue(null);
+          physicsRef.current?.saveActiveCityState();
+          requestMetroCityCloudFlush();
           setShowCityTabletModal(false);
           setShowCityGarageModal(false);
           setShowControlsMappingModal(false);
@@ -2619,6 +2676,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
     const flushCityOnLeave = () => {
       physics.saveActiveCityState();
       flushSportsSeasonsStorage();
+      requestMetroCityCloudFlush();
     };
     const handleVisibilitySave = () => {
       if (document.visibilityState === 'hidden') flushCityOnLeave();
@@ -3265,11 +3323,60 @@ export const RaceView: React.FC<RaceViewProps> = ({
             </div>
           )}
 
+          {/* PROXIMITY MECHANIC NOTICE (HOME-GARAGE-ONLY MODDING) */}
+          {cityPursuitStats.nearbyMechanicPrompt &&
+            !cityPursuitStats.nearbyHeistPrompt &&
+            !cityPursuitStats.nearbySportsPrompt && (() => {
+              const ownedHomeGarage = CITY_HOUSES_CATALOG.find(
+                (h) => cityPursuitStats.ownedHouseIds.includes(h.id) && h.garageSlots > 0
+              );
+              return (
+                <div className="absolute bottom-24 right-4 md:right-6 z-50 w-[94%] max-w-lg pointer-events-auto">
+                  <div className="bg-zinc-950/95 border border-zinc-600 rounded-2xl p-3.5 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 font-mono">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-black text-orange-400 uppercase tracking-wider">
+                          PRIVATE GARAGE REQUIRED
+                        </span>
+                        <span className="text-xs font-black text-white truncate">
+                          {cityPursuitStats.nearbyMechanicPrompt.name}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-300 mt-1">
+                        Parts &amp; tuning are performed in your owned Home Garage.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (ownedHomeGarage) {
+                          physicsRef.current?.setCityGpsTarget(
+                            ownedHomeGarage.x,
+                            ownedHomeGarage.z,
+                            `🏡 ${ownedHomeGarage.name}`,
+                            ownedHomeGarage.badgeColor
+                          );
+                          if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                        } else {
+                          setCityTabletTab('houses');
+                          setShowCityTabletModal(true);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-black font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {ownedHomeGarage ? '📍 GPS Home' : '🏡 Buy Garage'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
           {/* PROXIMITY PIT STOP SERVICE / GAS / EV STATION PROMPT */}
           {cityPursuitStats.nearbyServicePrompt &&
+            !cityPursuitStats.nearbyMechanicPrompt &&
             !cityPursuitStats.nearbyHeistPrompt &&
             !cityPursuitStats.nearbySportsPrompt && (
-              <div className="absolute bottom-24 right-4 md:right-6 z-50 w-[94%] max-w-lg pointer-events-auto">
+              <div className="absolute bottom-24 right-4 md:right-6 z-50 w-[94%] max-w-xl pointer-events-auto">
                 <div className="bg-zinc-950/95 border-2 border-amber-400 rounded-2xl p-3.5 shadow-[0_0_28px_rgba(251,191,36,0.45)] backdrop-blur-md flex items-center justify-between gap-3 font-mono">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -3285,7 +3392,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
                       {cityPursuitStats.nearbyServicePrompt.cost > 0
                         ? `$${cityPursuitStats.nearbyServicePrompt.cost}`
                         : 'Free'}
-                      ) · <strong className="text-emerald-300">[V]</strong> Explore Lounge &amp; Arcade
+                      ) · <strong className="text-emerald-300">[V]</strong> Lounge
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -3300,7 +3407,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
                           setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
                         }
                       }}
-                      className="px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-black font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0"
+                      className="px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-black font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0"
                     >
                       🚪 [V] Explore
                     </button>
@@ -3314,7 +3421,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
                           setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
                         }
                       }}
-                      className="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0"
+                      className="px-2.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0"
                     >
                       ⛽ [F] SERVICE
                     </button>
@@ -3325,6 +3432,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
           {/* PROXIMITY CAR MEET SHOWCASE PROMPT */}
           {cityPursuitStats.nearbyCarMeetPrompt &&
+            !cityPursuitStats.nearbyMechanicPrompt &&
             !cityPursuitStats.nearbyHeistPrompt &&
             !cityPursuitStats.nearbySportsPrompt &&
             !cityPursuitStats.nearbyServicePrompt && (
@@ -3374,6 +3482,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
           {/* PROXIMITY REAL ESTATE HOUSE / PENTHOUSE BUY, SET HOME, OR ROB PROMPT */}
           {cityPursuitStats.nearbyHousePrompt &&
+            !cityPursuitStats.nearbyMechanicPrompt &&
             !cityPursuitStats.nearbyHeistPrompt &&
             !cityPursuitStats.nearbySportsPrompt &&
             !cityPursuitStats.nearbyServicePrompt &&
@@ -3397,8 +3506,18 @@ export const RaceView: React.FC<RaceViewProps> = ({
                   <p className="text-[11px] text-zinc-300 mt-1">
                     {cityPursuitStats.nearbyHousePrompt.isOwned ? (
                       <>
-                        Generating <strong className="text-emerald-400">+${Math.round(cityPursuitStats.nearbyHousePrompt.passiveIncomePerMin / 2).toLocaleString()} / 30s</strong> ·{' '}
-                        <strong className="text-cyan-300">[V] Explore Inside</strong>
+                        <strong className="text-emerald-400">+${Math.round(cityPursuitStats.nearbyHousePrompt.passiveIncomePerMin / 2).toLocaleString()}/30s</strong> ·{' '}
+                        <strong className="text-cyan-300">[V] Home</strong> ·{' '}
+                        {cityPursuitStats.nearbyHousePrompt.hasGarage ? (
+                          <strong className="text-orange-300">
+                            {cityPursuitStats.nearbyHousePrompt.garageSlots}-Car Garage ·{' '}
+                            {cityPursuitStats.isPlayerParked
+                              ? `Enter Home [V] → Walk to Garage Bay${cityPursuitStats.activeGarageCustomer ? ' (Customer Ready!)' : ''}`
+                              : 'Park Car (0 MPH) to Enter Home'}
+                          </strong>
+                        ) : (
+                          <span className="text-zinc-400">Street Parking (No Garage)</span>
+                        )}
                       </>
                     ) : cityPursuitStats.nearbyHousePrompt.price > 0 ? (
                       <>
@@ -3449,9 +3568,19 @@ export const RaceView: React.FC<RaceViewProps> = ({
                           }
                         }
                       }}
-                      className="px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-black font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0"
+                      className={`px-3 py-2 rounded-xl font-black text-xs uppercase tracking-wider shadow-lg cursor-pointer shrink-0 whitespace-nowrap ${
+                        !cityPursuitStats.isPlayerParked
+                          ? 'bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-amber-400/40'
+                          : cityPursuitStats.activeGarageCustomer && cityPursuitStats.nearbyHousePrompt.hasGarage
+                          ? 'bg-gradient-to-r from-emerald-400 to-orange-400 hover:from-emerald-300 hover:to-orange-300 text-black'
+                          : 'bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-black'
+                      }`}
                     >
-                      🚪 [V] Enter Home
+                      {!cityPursuitStats.isPlayerParked
+                        ? '🅿️ Park to Enter'
+                        : cityPursuitStats.activeGarageCustomer && cityPursuitStats.nearbyHousePrompt.hasGarage
+                        ? '🧑‍🔧 [V] Enter Home (Customer)'
+                        : '🚪 [V] Enter Home'}
                     </button>
                   )}
 
@@ -3506,6 +3635,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
           {/* PROXIMITY EXPLORABLE CITY BUILDING PROMPT (ANY PUBLIC / LANDMARK BUILDING) */}
           {cityPursuitStats.nearbyCityBuildingPrompt &&
+            !cityPursuitStats.nearbyMechanicPrompt &&
             !cityPursuitStats.nearbyHeistPrompt &&
             !cityPursuitStats.nearbySportsPrompt &&
             !cityPursuitStats.nearbyServicePrompt &&
@@ -3554,6 +3684,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
             <div
               className={`absolute ${
                 cityPursuitStats.nearbyCityBuildingPrompt ||
+                cityPursuitStats.nearbyMechanicPrompt ||
                 cityPursuitStats.nearbyHeistPrompt ||
                 cityPursuitStats.nearbySportsPrompt ||
                 cityPursuitStats.nearbyServicePrompt ||
@@ -5190,6 +5321,18 @@ export const RaceView: React.FC<RaceViewProps> = ({
                       />
                     ))}
 
+                    {CITY_MECHANIC_SHOPS.map((ms) => (
+                      <g
+                        key={`mm_mech_${ms.id}`}
+                        transform={`translate(${ms.x}, ${ms.z}) scale(${Math.max(0.24, zs)})`}
+                      >
+                        <circle cx={0} cy={0} r={34} fill="#f97316" stroke="#fed7aa" strokeWidth="7" />
+                        <text x={0} y={10} fill="#000000" fontSize="28" fontWeight="bold" textAnchor="middle">
+                          🔧
+                        </text>
+                      </g>
+                    ))}
+
                     {CITY_CAR_MEET_ZONES.map((mz) => (
                       <circle
                         key={`mm_meet_${mz.id}`}
@@ -5659,9 +5802,158 @@ export const RaceView: React.FC<RaceViewProps> = ({
             onClose={() => setShowControlsMappingModal(false)}
           />
 
+          {/* FORZA-STYLE HOME GARAGE MOD & TUNING BAY */}
+          <MechanicShopOverlay
+            isOpen={showMechanicShopModal}
+            shopName={mechanicShopVenue?.name || 'Home Garage Mod Bay'}
+            shopBrand={mechanicShopVenue?.brand || 'Private Residence Garage'}
+            shopLocation={mechanicShopVenue?.streetLocation || 'Owned House Garage'}
+            streetCash={cityPursuitStats.streetCash}
+            ownedCarIds={cityPursuitStats.ownedCarIds}
+            currentCar={cityPursuitStats.currentStreetCar}
+            activeTrimId={cityPursuitStats.activeTrimByCar?.[cityPursuitStats.currentStreetCar.id]}
+            customPaintByCar={cityPursuitStats.customPaintByCar}
+            carModsByCar={cityPursuitStats.carModsByCar || {}}
+            camAngle={garageCamAngle}
+            onChangeCamAngle={setGarageCamAngle}
+            onSelectCar={(carId) => {
+              physicsRef.current?.buyOrSelectCityStreetCar(carId);
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            }}
+            onBuyOrInstallPart={(carId, category, tier, skillOutcome) => {
+              const res = physicsRef.current?.buyOrInstallCarPart(carId, category, tier, skillOutcome) || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onApplyCalibration={(carId, accuracyPct) => {
+              const res = physicsRef.current?.applyMechanicCalibrationBonus(carId, accuracyPct) || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onChargeMishap={(amount) => {
+              physicsRef.current?.chargeGarageMishapFee(amount);
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            }}
+            onUpdateAppearance={(carId, patch) => {
+              const res = physicsRef.current?.updateCarModAppearance(carId, patch) || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onUpdateTuning={(carId, tuningPatch, skipVisualRebuild) => {
+              physicsRef.current?.updateCarModTuning(carId, tuningPatch, skipVisualRebuild);
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            }}
+            onResetToStock={(carId) => {
+              physicsRef.current?.resetCarModsToStock(carId);
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            }}
+            onMinigameActiveChange={(active) => {
+              isMechanicMinigameOpenRef.current = active;
+            }}
+            isMechanicOnDuty={cityPursuitStats.isMechanicOnDuty}
+            activeCustomer={cityPursuitStats.activeGarageCustomer}
+            nextCustomerCooldownSec={cityPursuitStats.nextCustomerCooldownSec}
+            mechanicJobsCompleted={cityPursuitStats.mechanicJobsCompleted}
+            onToggleMechanicShift={() => {
+              const res = physicsRef.current?.toggleGarageMechanicJob() || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onCallNextCustomer={() => {
+              const res = physicsRef.current?.callNextGarageCustomer(true) || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onRevealDiagnosticClue={(tool) => {
+              physicsRef.current?.revealCustomerDiagnosticClue(tool);
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            }}
+            onSubmitDiagnosis={(optionId) => {
+              const res = physicsRef.current?.submitCustomerDiagnosis(optionId) || {
+                correct: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onCompleteCustomerPartTask={(taskId, outcome) => {
+              const res = physicsRef.current?.completeCustomerPartTask(taskId, outcome) || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onApplyCustomerModVisualOrTuning={(opts) => {
+              const res = physicsRef.current?.applyCustomerModVisualOrTuning(opts) || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onFinishCustomerJob={() => {
+              const res = physicsRef.current?.finishCustomerJob() || {
+                success: false,
+                message: 'Physics engine unavailable',
+              };
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+              return res;
+            }}
+            onInspectCustomerChange={(inspecting) => {
+              isInspectingCustomerBayRef.current = inspecting;
+            }}
+            onClose={() => {
+              isMechanicMinigameOpenRef.current = false;
+              isInspectingCustomerBayRef.current = false;
+              setShowMechanicShopModal(false);
+              setMechanicShopVenue(null);
+              physicsRef.current?.saveActiveCityState();
+              requestMetroCityCloudFlush();
+            }}
+          />
+
           {/* DEDICATED METRO CITY TABLET / OS MODAL ([TAB / M / G]) — CLEAN, ORGANIZED CAREERS & SHOWROOM GARAGE */}
           {(showCityTabletModal || showCityGarageModal) && (() => {
             const isShowroomDock = cityTabletTab === 'garage' || cityTabletTab === 'dealership';
+            const ownedGarageHouses = CITY_HOUSES_CATALOG.filter(
+              (h) => cityPursuitStats.ownedHouseIds.includes(h.id) && h.garageSlots > 0
+            );
+            const activeHomeWithGarage = ownedGarageHouses.find(
+              (h) => h.id === cityPursuitStats.activeHomeId
+            );
+            const ownedGarageHouse =
+              activeHomeWithGarage ||
+              [...ownedGarageHouses].sort((a, b) => b.garageSlots - a.garageSlots)[0] ||
+              null;
+            const nearbyOwnedGarage =
+              cityPursuitStats.nearbyHousePrompt?.isOwned &&
+              cityPursuitStats.nearbyHousePrompt?.hasGarage
+                ? cityPursuitStats.nearbyHousePrompt
+                : null;
+            const canEnterHomeGarageNow = Boolean(nearbyOwnedGarage && cityPursuitStats.isPlayerParked);
+            const enterOwnedHomeFromTablet = () => {
+              if (!nearbyOwnedGarage) return;
+              setShowCityTabletModal(false);
+              setShowCityGarageModal(false);
+              physicsRef.current?.triggerExploreBuilding('owned_house', nearbyOwnedGarage.houseId);
+              if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            };
             return (
             <div
               className={`fixed inset-0 z-50 flex justify-center p-2 sm:p-4 pointer-events-auto ${
@@ -5737,6 +6029,49 @@ export const RaceView: React.FC<RaceViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (nearbyOwnedGarage) {
+                          enterOwnedHomeFromTablet();
+                        } else if (ownedGarageHouse) {
+                          physicsRef.current?.setCityGpsTarget(
+                            ownedGarageHouse.x,
+                            ownedGarageHouse.z,
+                            `🏡 ${ownedGarageHouse.name}`,
+                            ownedGarageHouse.badgeColor
+                          );
+                          if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                          setShowCityTabletModal(false);
+                          setShowCityGarageModal(false);
+                        } else {
+                          setCityTabletTab('houses');
+                        }
+                      }}
+                      title={
+                        canEnterHomeGarageNow
+                          ? `Enter ${nearbyOwnedGarage?.name} and walk to your Garage Bay`
+                          : nearbyOwnedGarage
+                          ? 'Park your car (0 MPH) first before entering your house & garage'
+                          : ownedGarageHouse
+                          ? `Set GPS to ${ownedGarageHouse.name} to park, enter home, & mod inside your garage`
+                          : 'Buy a house with a garage in Real Estate to modify cars'
+                      }
+                      className={`px-3 py-2 rounded-xl font-black text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        canEnterHomeGarageNow
+                          ? 'bg-orange-500 hover:bg-orange-400 text-black'
+                          : 'bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-white/15'
+                      }`}
+                    >
+                      {canEnterHomeGarageNow
+                        ? '🚪 Enter Home → Garage'
+                        : nearbyOwnedGarage
+                        ? '🅿️ Park to Enter Home'
+                        : ownedGarageHouse
+                        ? '📍 Drive to Garage'
+                        : '🏡 Buy House w/ Garage'}
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setStoredMotionBlur(!motionBlurEnabled)}
@@ -5832,7 +6167,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
                     }`}
                   >
                     <span>🏡</span>
-                    <span>Houses ({cityPursuitStats.ownedHouseIds.length}/5)</span>
+                    <span>Houses ({cityPursuitStats.ownedHouseIds.length}/{CITY_HOUSES_CATALOG.length})</span>
                   </button>
 
                   <button
@@ -6377,6 +6712,88 @@ export const RaceView: React.FC<RaceViewProps> = ({
                         </div>
                       </div>
 
+                      {/* Featured Career: Home Garage Mechanic (Customer Repairs, Diagnostics & Custom Builds) */}
+                      <div
+                        className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+                          cityPursuitStats.isMechanicOnDuty
+                            ? 'bg-emerald-950/45 border-emerald-400/70'
+                            : 'bg-zinc-900/95 border-orange-500/40'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="px-2 py-0.5 rounded bg-orange-500 text-black font-black text-[10px] uppercase">
+                              🔧 Garage Career
+                            </span>
+                            <span className="text-sm font-black text-white">
+                              Home Garage Mechanic &amp; Diagnostic Specialist
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-black text-[10px]">
+                              +$940–$2,200+ / Car
+                            </span>
+                          </div>
+                          <p className="text-xs text-zinc-300 mt-1">
+                            {cityPursuitStats.activeGarageCustomer
+                              ? `🚗 ${cityPursuitStats.activeGarageCustomer.customerName} is waiting at ${cityPursuitStats.activeGarageCustomer.houseName} in a ${cityPursuitStats.activeGarageCustomer.carName} (${cityPursuitStats.activeGarageCustomer.headline})`
+                              : 'Clock in at your owned home garage! Customers drive up needing OBD-II / audio / lift fault diagnostics, repairs, and custom Forza-style builds.'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {nearbyOwnedGarage && cityPursuitStats.isMechanicOnDuty && (
+                            <button
+                              type="button"
+                              onClick={enterOwnedHomeFromTablet}
+                              className={`px-3 py-2 rounded-xl font-black text-xs uppercase cursor-pointer whitespace-nowrap ${
+                                canEnterHomeGarageNow
+                                  ? 'bg-sky-400 hover:bg-sky-300 text-black'
+                                  : 'bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-white/15'
+                              }`}
+                            >
+                              {canEnterHomeGarageNow
+                                ? '🚪 Enter Home → Garage'
+                                : '🅿️ Park Car to Enter'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!ownedGarageHouse) {
+                                setCityTabletTab('houses');
+                                return;
+                              }
+                              const res = physicsRef.current?.toggleGarageMechanicJob();
+                              if (physicsRef.current) {
+                                setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                              }
+                              if (res?.success && !cityPursuitStats.isMechanicOnDuty) {
+                                if (canEnterHomeGarageNow) {
+                                  enterOwnedHomeFromTablet();
+                                } else {
+                                  setShowCityTabletModal(false);
+                                  setShowCityGarageModal(false);
+                                }
+                              }
+                            }}
+                            className={`px-3.5 py-2 rounded-xl font-black text-xs uppercase cursor-pointer whitespace-nowrap ${
+                              !ownedGarageHouse
+                                ? 'bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-white/15'
+                                : cityPursuitStats.isMechanicOnDuty
+                                ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                                : 'bg-orange-500 hover:bg-orange-400 text-black'
+                            }`}
+                          >
+                            {!ownedGarageHouse
+                              ? 'Buy House w/ Garage First'
+                              : cityPursuitStats.isMechanicOnDuty
+                              ? 'Clock Out'
+                              : canEnterHomeGarageNow
+                              ? 'Clock In & Enter Home →'
+                              : 'Clock In & Route Home →'}
+                          </button>
+                        </div>
+                      </div>
+
                       {/* Category Filter Bar */}
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(
@@ -6603,7 +7020,12 @@ export const RaceView: React.FC<RaceViewProps> = ({
                               </div>
                               <p className="text-xs text-zinc-400 mt-2 leading-relaxed">{house.description}</p>
                               <div className="mt-2 text-xs font-bold text-teal-300">
-                                Passive Rent: +${rentPer30s.toLocaleString()} every 30s · {house.garageSlots} Garage Slots
+                                Passive Rent: +${rentPer30s.toLocaleString()} every 30s ·{' '}
+                                {house.garageSlots > 0 ? (
+                                  `${house.garageSlots} Garage Slots`
+                                ) : (
+                                  <span className="text-zinc-400">Street Parking (No Garage)</span>
+                                )}
                               </div>
                             </div>
 
@@ -6647,27 +7069,57 @@ export const RaceView: React.FC<RaceViewProps> = ({
                     {/* Paint Shop Bar */}
                     <div className="bg-zinc-900 border border-white/10 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <span className="text-[10px] text-zinc-400 block">CURRENT VEHICLE & COLOR</span>
+                        <span className="text-[10px] text-zinc-400 block">CURRENT VEHICLE &amp; COLOR</span>
                         <span className="text-sm font-black text-white">
                           {cityPursuitStats.currentStreetCar.name} · <span className="text-rose-400">{cityPursuitStats.currentStreetCar.horsepower} HP</span>
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-zinc-300">🎨 Body Paint:</span>
-                        {[
-                          '#ef4444', '#38bdf8', '#10b981', '#facc15', '#f97316', '#a855f7', '#ec4899', '#f8fafc', '#18181b'
-                        ].map((hex) => (
-                          <button
-                            key={hex}
-                            type="button"
-                            onClick={() => {
-                              physicsRef.current?.paintCityStreetCar(hex);
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-zinc-400">
+                          Mods, Paint &amp; Repairs require parking at home, entering your house, and walking into the Garage Bay.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (nearbyOwnedGarage) {
+                              enterOwnedHomeFromTablet();
+                            } else if (ownedGarageHouse) {
+                              physicsRef.current?.setCityGpsTarget(
+                                ownedGarageHouse.x,
+                                ownedGarageHouse.z,
+                                `🏡 ${ownedGarageHouse.name}`,
+                                ownedGarageHouse.badgeColor
+                              );
                               if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
-                            }}
-                            className="w-6 h-6 rounded-full border-2 border-white/50 cursor-pointer hover:scale-110 transition-transform"
-                            style={{ backgroundColor: hex }}
-                          />
-                        ))}
+                              setShowCityTabletModal(false);
+                              setShowCityGarageModal(false);
+                            } else {
+                              setCityTabletTab('houses');
+                            }
+                          }}
+                          title={
+                            canEnterHomeGarageNow
+                              ? `Enter ${nearbyOwnedGarage?.name} & walk to Garage Bay`
+                              : nearbyOwnedGarage
+                              ? 'Park your car (0 MPH) first before entering your house & garage'
+                              : ownedGarageHouse
+                              ? `Set GPS to ${ownedGarageHouse.name} Garage`
+                              : 'Buy a house with a garage in Real Estate'
+                          }
+                          className={`ml-1 px-3 py-1.5 rounded-xl font-black text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                            canEnterHomeGarageNow
+                              ? 'bg-orange-500 hover:bg-orange-400 text-black'
+                              : 'bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-white/15'
+                          }`}
+                        >
+                          {canEnterHomeGarageNow
+                            ? '🚪 Enter Home → Garage Bay'
+                            : nearbyOwnedGarage
+                            ? '🅿️ Park Car to Enter Home'
+                            : ownedGarageHouse
+                            ? '📍 Drive to Home Garage'
+                            : '🏡 Buy House w/ Garage'}
+                        </button>
                       </div>
                     </div>
 
@@ -6705,7 +7157,8 @@ export const RaceView: React.FC<RaceViewProps> = ({
                         .sort((a, b) => a.price - b.price)
                         .map((car) => {
                         const activeTrimId = cityPursuitStats.activeTrimByCar?.[car.id] || car.trims[0]?.id;
-                        const eff = getEffectiveStreetCarSpec(car, activeTrimId);
+                        const modCfg = cityPursuitStats.carModsByCar?.[car.id];
+                        const eff = getEffectiveStreetCarSpec(car, activeTrimId, modCfg);
                         const tier = getStreetCarOffRoadTier(eff.offRoadScore);
                         const isEquipped = cityPursuitStats.currentStreetCar.id === car.id;
                         return (
@@ -6723,7 +7176,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
                                 </span>
                               </div>
                               <div className="text-[10px] text-purple-300 font-bold mt-0.5">
-                                {car.drivetrain} · {car.category} · {eff.groundClearanceInches}&quot; CLR
+                                {eff.drivetrain} · {car.category} · {eff.groundClearanceInches}&quot; CLR
                               </div>
                               <div className="grid grid-cols-4 gap-1 text-center mt-2 text-xs">
                                 <div className="bg-black/60 p-1.5 rounded-lg border border-white/5">
@@ -6745,20 +7198,22 @@ export const RaceView: React.FC<RaceViewProps> = ({
                               </div>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                physicsRef.current?.buyOrSelectCityStreetCar(car.id);
-                                if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
-                                setShowCityTabletModal(false);
-                                setShowCityGarageModal(false);
-                              }}
-                              className={`w-full py-2 rounded-xl font-black text-xs uppercase cursor-pointer ${
-                                isEquipped ? 'bg-zinc-800 text-sky-300' : 'bg-purple-500 hover:bg-purple-400 text-white'
-                              }`}
-                            >
-                              {isEquipped ? '✓ Currently Driving' : 'Drive Out of Garage →'}
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  physicsRef.current?.buyOrSelectCityStreetCar(car.id);
+                                  if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                                  setShowCityTabletModal(false);
+                                  setShowCityGarageModal(false);
+                                }}
+                                className={`flex-1 py-2 rounded-xl font-black text-xs uppercase cursor-pointer ${
+                                  isEquipped ? 'bg-zinc-800 text-sky-300' : 'bg-purple-500 hover:bg-purple-400 text-white'
+                                }`}
+                              >
+                                {isEquipped ? '✓ Currently Driving' : 'Drive Out →'}
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -6802,7 +7257,8 @@ export const RaceView: React.FC<RaceViewProps> = ({
                         const isOwned = cityPursuitStats.ownedCarIds.includes(car.id);
                         const isEquipped = cityPursuitStats.currentStreetCar.id === car.id;
                         const activeTrimId = cityPursuitStats.activeTrimByCar?.[car.id] || car.trims[0]?.id;
-                        const eff = getEffectiveStreetCarSpec(car, activeTrimId);
+                        const modCfg = cityPursuitStats.carModsByCar?.[car.id];
+                        const eff = getEffectiveStreetCarSpec(car, activeTrimId, modCfg);
                         const tier = getStreetCarOffRoadTier(eff.offRoadScore);
                         const canAfford = cityPursuitStats.streetCash >= car.price;
 
@@ -7516,12 +7972,42 @@ export const RaceView: React.FC<RaceViewProps> = ({
           furnishings={
             cityPursuitStats.houseFurnishings?.[cityPursuitStats.activeBankMinigameTarget.id] || []
           }
+          playerCarColor={
+            cityPursuitStats.customPaintByCar?.[cityPursuitStats.currentStreetCar.id] ||
+            cityPursuitStats.currentStreetCar.defaultColor
+          }
+          isPlayerCarParked={cityPursuitStats.isPlayerParked}
+          activeGarageCustomer={
+            cityPursuitStats.activeGarageCustomer
+              ? {
+                  customerName: cityPursuitStats.activeGarageCustomer.customerName,
+                  carName: cityPursuitStats.activeGarageCustomer.carName,
+                  paintHex: cityPursuitStats.activeGarageCustomer.paintHex,
+                  headline: cityPursuitStats.activeGarageCustomer.headline,
+                }
+              : null
+          }
           onBuyHouseItem={(itemId, slotId) => {
             const houseId = cityPursuitStats.activeBankMinigameTarget?.id;
             if (houseId && physicsRef.current) {
               physicsRef.current.buyHouseFurnishing(houseId, itemId, slotId);
               setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
             }
+          }}
+          onOpenHomeGarageMod={() => {
+            const t = cityPursuitStats.activeBankMinigameTarget;
+            if (!cityPursuitStats.isPlayerParked) return;
+            physicsRef.current?.abortBankHeistMinigame();
+            if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+            openMechanicWorkshop(
+              t
+                ? {
+                    name: `${t.name} Garage`,
+                    brand: `${t.garageSlots || 2}-Car Home Garage`,
+                    streetLocation: t.streetLocation,
+                  }
+                : null
+            );
           }}
           onAwardExploreCash={(delta, label) => {
             if (physicsRef.current) {

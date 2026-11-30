@@ -4454,9 +4454,9 @@ function resolveHouseExteriorProfile(target: FloorplanTargetDescriptor): HouseEx
       hasBasement: true,
     };
   }
-  if (lid.includes('silver_spring_brownstone')) {
+  if (lid.includes('silver_spring_brownstone') || lid.includes('southside_loft')) {
     return {
-      wallColorHex: '#8b3a2b',
+      wallColorHex: lid.includes('southside_loft') ? '#9f1239' : '#8b3a2b',
       roofColorHex: '#1e293b',
       style: 'townhouse',
       stories: 2,

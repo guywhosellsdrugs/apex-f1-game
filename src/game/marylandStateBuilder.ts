@@ -1059,6 +1059,53 @@ export function buildMarylandStateDistrict(ctx: MarylandStateBuilderContext): vo
       rRing.rotation.x = -Math.PI / 2;
       rRing.position.set(-565, 0.29, 1410);
       sceneryGroup.add(rRing);
+
+      // Rockville Pike Alignment & Speed (Open drive-through mechanic bay at -555, 1485)
+      {
+        const rkMech = new THREE.Group();
+        rkMech.position.set(-555, 0.25, 1485);
+        rkMech.rotation.y = 0.25;
+        const rkPad = new THREE.Mesh(new THREE.PlaneGeometry(18, 15), streetAsphaltMat);
+        rkPad.rotation.x = -Math.PI / 2;
+        rkPad.position.y = -0.005;
+        rkMech.add(rkPad);
+        const rkPostMat = makeCityMat({ color: 0x334155, metalness: 0.72, roughness: 0.35 });
+        const rkOrangeMat = makeCityMat({ color: 0xf97316, metalness: 0.45, roughness: 0.32 });
+        const rkRoofMat = makeCityMat({ color: 0x0f172a, roughness: 0.55, metalness: 0.35 });
+        for (const [px, pz] of [
+          [-6.8, -5.2],
+          [6.8, -5.2],
+          [-6.8, 5.2],
+          [6.8, 5.2],
+        ]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.4, 0.45), rkPostMat);
+          post.position.set(px, 2.7, pz);
+          rkMech.add(post);
+        }
+        const rkCanopy = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.65, 11.6), rkRoofMat);
+        rkCanopy.position.set(0, 5.55, 0);
+        rkMech.add(rkCanopy);
+        const rkFascia = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.35, 11.9), rkOrangeMat);
+        rkFascia.position.set(0, 5.15, 0);
+        rkMech.add(rkFascia);
+        const rkSign = new THREE.Mesh(
+          new THREE.BoxGeometry(11.6, 1.5, 0.32),
+          makeTextSignMat(['PIKE MOTORSPORT · MECHANIC SHOP', 'UPGRADES · ALIGNMENT · DYNO'], '#090d16', '#fb923c', '#f97316')
+        );
+        rkSign.position.set(0, 6.45, 5.65);
+        rkMech.add(rkSign);
+        const rkSignB = rkSign.clone();
+        rkSignB.position.set(0, 6.45, -5.65);
+        rkMech.add(rkSignB);
+        const rkRingMat = new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+        disposables.push(rkRingMat);
+        const rkRing = new THREE.Mesh(new THREE.RingGeometry(3.2, 4.1, 24), rkRingMat);
+        rkRing.rotation.x = -Math.PI / 2;
+        rkRing.position.set(0, 0.04, 0);
+        rkMech.add(rkRing);
+        sceneryGroup.add(rkMech);
+      }
+
       const archMetal = makeCityMat({ color: 0x334155, roughness: 0.4, metalness: 0.6 });
       for (const [gxPos, gzPos, rotY] of [
         [500, 680, 0.12],

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { StreetCarModelArchetype } from './cityTrafficBuilder';
+import type { CarModConfig } from './carMods';
 import { getGraphicsPresetConfig } from '../utils/graphicsSettings';
 
 export type SculptSilhouetteKey =
@@ -16,16 +17,42 @@ export type SculptSilhouetteKey =
   | 'corvette_c8'
   | 'escalade'
   | 'pickup_crew'
+  | 'pickup_ford'
+  | 'pickup_compact'
+  | 'pickup_jeep'
+  | 'pickup_tacoma'
+  | 'pickup_silverado'
+  | 'pickup_ram'
+  | 'pickup_rivian'
+  | 'pickup_hummer'
   | 'suv_offroad'
   | 'suv_sport'
   | 'porsche_911'
   | 'huracan'
+  | 'aventador'
   | 'mcmurtry'
   | 'chiron'
   | 'chiron_ss'
   | 'koenigsegg'
   | 'koenigsegg_absolut'
   | 'nevera'
+  | 'subaru_wrx'
+  | 'vw_golf'
+  | 'mazda_miata'
+  | 'pagani_huayra'
+  | 'mclaren_p1'
+  | 'ferrari_laferrari'
+  | 'dodge_viper'
+  | 'plymouth_barracuda'
+  | 'ford_mustang_gt'
+  | 'reliant_robin'
+  | 'vw_beetle'
+  | 'mini_cooper'
+  | 'fiat_500_abarth'
+  | 'mazda_rx7_fd'
+  | 'mitsubishi_evo_ix'
+  | 'honda_nsx'
+  | 'nissan_silvia_s15'
   | 'civ_sedan'
   | 'civ_suv'
   | 'civ_coupe'
@@ -111,14 +138,16 @@ function getWheelTrackMetrics(key: SculptSilhouetteKey, width: number): {
   wheelCenterX: number;
   innerTireX: number;
 } {
+  const isPickupKey = key.startsWith('pickup_');
   const isSuvOrTruck =
     key === 'escalade' ||
     key === 'civ_suv' ||
-    key === 'pickup_crew' ||
+    isPickupKey ||
     key === 'suv_offroad' ||
     key === 'suv_sport';
   const isWideHyper =
     key === 'huracan' ||
+    key === 'aventador' ||
     key === 'corvette_c8' ||
     key === 'chiron' ||
     key === 'chiron_ss' ||
@@ -126,19 +155,41 @@ function getWheelTrackMetrics(key: SculptSilhouetteKey, width: number): {
     key === 'koenigsegg_absolut' ||
     key === 'nevera' ||
     key === 'porsche_911' ||
-    key === 'supra_mk5';
+    key === 'supra_mk5' ||
+    key === 'pagani_huayra' ||
+    key === 'mclaren_p1' ||
+    key === 'ferrari_laferrari' ||
+    key === 'dodge_viper' ||
+    key === 'honda_nsx';
+  const isCompactEuro =
+    key === 'fiat_500_abarth' ||
+    key === 'mini_cooper' ||
+    key === 'vw_beetle' ||
+    key === 'mazda_miata';
   const tireWidth = isSuvOrTruck
-    ? key === 'pickup_crew' || key === 'suv_offroad'
-      ? 0.295
+    ? key === 'pickup_hummer'
+      ? 0.34
+      : isPickupKey || key === 'suv_offroad'
+      ? key === 'pickup_compact'
+        ? 0.255
+        : 0.295
       : 0.275
     : isWideHyper
-    ? 0.255
+    ? 0.258
+    : key === 'reliant_robin'
+    ? 0.175
+    : isCompactEuro
+    ? 0.215
     : key === 'mcmurtry'
     ? 0.215
     : 0.238;
   const halfW = width * 0.5;
-  // Position tires flush with outer fender lips (slightly wider on trucks/SUVs) so all 4 wheels, sidewalls, and rims are clearly visible
-  const outerTireX = isSuvOrTruck ? halfW * 0.965 : halfW * 0.945;
+  // Position tires flush with outer fender lips (slightly wider on trucks/SUVs) so all wheels, sidewalls, and rims are clearly visible
+  const outerTireX = isSuvOrTruck
+    ? halfW * 0.965
+    : key === 'reliant_robin'
+    ? halfW * 0.91
+    : halfW * 0.945;
   const wheelCenterX = outerTireX - tireWidth * 0.5;
   const innerTireX = wheelCenterX - tireWidth * 0.5;
   return { tireWidth, outerTireX, wheelCenterX, innerTireX };
@@ -147,39 +198,179 @@ function getWheelTrackMetrics(key: SculptSilhouetteKey, width: number): {
 function getProfileSpec(key: SculptSilhouetteKey, dim: BodyDimensions): SilhouetteProfileSpec {
   const H = dim.lowerH;
   const isSuv = key === 'escalade' || key === 'civ_suv' || key === 'suv_offroad' || key === 'suv_sport';
-  const isPickup = key === 'pickup_crew';
+  const isPickup = key.startsWith('pickup_');
   const isEscalade = key === 'escalade';
   const isPorsche = key === 'porsche_911';
   const isCorvette = key === 'corvette_c8';
   const isNevera = key === 'nevera';
   const isKoenigsegg = key === 'koenigsegg' || key === 'koenigsegg_absolut';
   const isR34 = key === 'gtr_r34';
-  const isWedge = key === 'huracan' || isKoenigsegg || key === 'mcmurtry';
+  const isWedge = key === 'huracan' || key === 'aventador' || isKoenigsegg || key === 'mcmurtry';
   const isBugatti = key === 'chiron' || key === 'chiron_ss';
   const isMuscle = key === 'challenger' || key === 'charger' || key === 'camaro';
   const isSupra = key === 'supra_mk5' || key === 'supra_mk4';
 
   if (isPickup) {
+    if (key === 'pickup_compact') {
+      return {
+        noseLowY: H * 0.22,
+        noseBrowY: H * 0.84,
+        cowlY: H * 0.98,
+        beltRearY: H * 0.96,
+        tailY: H * 0.92,
+        diffuserY: H * 0.22,
+        hoodCrown: 0.026,
+        fenderRidge: 0.014,
+        powerDome: 0.012,
+        noseTaper: 0.055,
+        tailTaper: 0.028,
+        frontSweep: 0.072,
+        rearSweep: 0.025,
+        fenderFlare: 0.038,
+        waistPinch: 0.012,
+        doorScallop: 0.018,
+        tumblehome: 0.045,
+        roofStyle: 'suv',
+        rearHaunchSwell: 0.018,
+      };
+    }
+    if (key === 'pickup_jeep') {
+      return {
+        noseLowY: H * 0.26,
+        noseBrowY: H * 0.95,
+        cowlY: H * 0.98,
+        beltRearY: H * 0.95,
+        tailY: H * 0.92,
+        diffuserY: H * 0.24,
+        hoodCrown: 0.012,
+        fenderRidge: 0.010,
+        powerDome: 0.036,
+        noseTaper: 0.028,
+        tailTaper: 0.015,
+        frontSweep: 0.014,
+        rearSweep: 0.010,
+        fenderFlare: 0.088,
+        waistPinch: 0.025,
+        doorScallop: 0.008,
+        tumblehome: 0.022,
+        roofStyle: 'suv',
+        rearHaunchSwell: 0.012,
+      };
+    }
+    if (key === 'pickup_rivian') {
+      return {
+        noseLowY: H * 0.24,
+        noseBrowY: H * 0.87,
+        cowlY: H * 1.0,
+        beltRearY: H * 0.97,
+        tailY: H * 0.93,
+        diffuserY: H * 0.25,
+        hoodCrown: 0.032,
+        fenderRidge: 0.022,
+        powerDome: 0.0,
+        noseTaper: 0.048,
+        tailTaper: 0.022,
+        frontSweep: 0.062,
+        rearSweep: 0.022,
+        fenderFlare: 0.042,
+        waistPinch: 0.008,
+        doorScallop: 0.022,
+        tumblehome: 0.046,
+        roofStyle: 'suv',
+        rearHaunchSwell: 0.016,
+      };
+    }
+    if (key === 'pickup_hummer') {
+      return {
+        noseLowY: H * 0.30,
+        noseBrowY: H * 0.97,
+        cowlY: H * 1.0,
+        beltRearY: H * 0.98,
+        tailY: H * 0.95,
+        diffuserY: H * 0.28,
+        hoodCrown: 0.016,
+        fenderRidge: 0.024,
+        powerDome: 0.030,
+        noseTaper: 0.014,
+        tailTaper: 0.008,
+        frontSweep: 0.018,
+        rearSweep: 0.010,
+        fenderFlare: 0.085,
+        waistPinch: 0.0,
+        doorScallop: 0.012,
+        tumblehome: 0.022,
+        roofStyle: 'suv',
+        rearHaunchSwell: 0.022,
+      };
+    }
+    if (key === 'pickup_ram') {
+      // RAM 1500 TRX: Sleek forward-swept raked nose, dramatic central power-dome cowl hood, heavily flared Baja fenders
+      return {
+        noseLowY: H * 0.24,
+        noseBrowY: H * 0.86,
+        cowlY: H * 0.99,
+        beltRearY: H * 0.95,
+        tailY: H * 0.92,
+        diffuserY: H * 0.25,
+        hoodCrown: 0.032,
+        fenderRidge: 0.014,
+        powerDome: 0.068,
+        noseTaper: 0.088,
+        tailTaper: 0.022,
+        frontSweep: 0.125,
+        rearSweep: 0.024,
+        fenderFlare: 0.086,
+        waistPinch: 0.012,
+        doorScallop: 0.022,
+        tumblehome: 0.045,
+        roofStyle: 'suv',
+        rearHaunchSwell: 0.026,
+      };
+    }
+    if (key === 'pickup_ford') {
+      // Ford F-150 / Ranger Raptor: Tall flat-faced bluff wall nose, boxy squared hood & upright windshield
+      return {
+        noseLowY: H * 0.30,
+        noseBrowY: H * 0.97,
+        cowlY: H * 1.0,
+        beltRearY: H * 0.97,
+        tailY: H * 0.94,
+        diffuserY: H * 0.27,
+        hoodCrown: 0.012,
+        fenderRidge: 0.022,
+        powerDome: 0.012,
+        noseTaper: 0.012,
+        tailTaper: 0.008,
+        frontSweep: 0.014,
+        rearSweep: 0.010,
+        fenderFlare: 0.082,
+        waistPinch: 0.0,
+        doorScallop: 0.012,
+        tumblehome: 0.024,
+        roofStyle: 'suv',
+        rearHaunchSwell: 0.014,
+      };
+    }
     return {
       noseLowY: H * 0.28,
-      noseBrowY: H * 0.94,
+      noseBrowY: key === 'pickup_tacoma' ? H * 0.90 : H * 0.94,
       cowlY: H * 1.0,
       beltRearY: H * 0.96,
       tailY: H * 0.93,
       diffuserY: H * 0.26,
       hoodCrown: 0.022,
       fenderRidge: 0.018,
-      powerDome: 0.028,
-      noseTaper: 0.025,
+      powerDome: key === 'pickup_silverado' ? 0.036 : 0.024,
+      noseTaper: key === 'pickup_tacoma' ? 0.044 : 0.024,
       tailTaper: 0.012,
-      frontSweep: 0.032,
+      frontSweep: key === 'pickup_tacoma' ? 0.058 : 0.030,
       rearSweep: 0.015,
-      fenderFlare: 0.058,
+      fenderFlare: key === 'pickup_crew' ? 0.070 : 0.058,
       waistPinch: 0.0,
-      doorScallop: 0.014,
-      tumblehome: 0.03,
+      doorScallop: 0.016,
+      tumblehome: 0.032,
       roofStyle: 'suv',
-      rearHaunchSwell: 0.016,
+      rearHaunchSwell: 0.018,
     };
   }
   if (isEscalade || key === 'suv_offroad') {
@@ -413,6 +604,290 @@ function getProfileSpec(key: SculptSilhouetteKey, dim: BodyDimensions): Silhouet
       tumblehome: 0.068,
       roofStyle: key === 'charger' ? 'notchback' : 'fastback',
       rearHaunchSwell: 0.055,
+    };
+  }
+  if (key === 'reliant_robin') {
+    return {
+      noseLowY: H * 0.16,
+      noseBrowY: H * 0.72,
+      cowlY: H * 0.96,
+      beltRearY: H * 0.99,
+      tailY: H * 0.95,
+      diffuserY: H * 0.17,
+      hoodCrown: 0.024,
+      fenderRidge: 0.010,
+      powerDome: 0.012,
+      noseTaper: 0.34,
+      tailTaper: 0.02,
+      frontSweep: 0.17,
+      rearSweep: 0.02,
+      fenderFlare: 0.035,
+      waistPinch: 0.0,
+      doorScallop: 0.008,
+      tumblehome: 0.105,
+      roofStyle: 'hatch',
+      rearHaunchSwell: 0.02,
+    };
+  }
+  if (key === 'vw_beetle') {
+    return {
+      noseLowY: H * 0.14,
+      noseBrowY: H * 0.48,
+      cowlY: H * 0.92,
+      beltRearY: H * 0.96,
+      tailY: H * 0.56,
+      diffuserY: H * 0.18,
+      hoodCrown: 0.048,
+      fenderRidge: 0.088,
+      powerDome: 0.0,
+      noseTaper: 0.165,
+      tailTaper: 0.175,
+      frontSweep: 0.24,
+      rearSweep: 0.23,
+      fenderFlare: 0.095,
+      waistPinch: 0.075,
+      doorScallop: 0.018,
+      tumblehome: 0.125,
+      roofStyle: 'teardrop',
+      rearHaunchSwell: 0.085,
+    };
+  }
+  if (key === 'mini_cooper') {
+    return {
+      noseLowY: H * 0.18,
+      noseBrowY: H * 0.76,
+      cowlY: H * 0.98,
+      beltRearY: H * 1.0,
+      tailY: H * 0.94,
+      diffuserY: H * 0.18,
+      hoodCrown: 0.034,
+      fenderRidge: 0.028,
+      powerDome: 0.012,
+      noseTaper: 0.085,
+      tailTaper: 0.040,
+      frontSweep: 0.11,
+      rearSweep: 0.035,
+      fenderFlare: 0.056,
+      waistPinch: 0.010,
+      doorScallop: 0.016,
+      tumblehome: 0.078,
+      roofStyle: 'hatch',
+      rearHaunchSwell: 0.024,
+    };
+  }
+  if (key === 'fiat_500_abarth') {
+    return {
+      noseLowY: H * 0.16,
+      noseBrowY: H * 0.65,
+      cowlY: H * 0.97,
+      beltRearY: H * 0.99,
+      tailY: H * 0.90,
+      diffuserY: H * 0.17,
+      hoodCrown: 0.036,
+      fenderRidge: 0.022,
+      powerDome: 0.0,
+      noseTaper: 0.115,
+      tailTaper: 0.078,
+      frontSweep: 0.14,
+      rearSweep: 0.085,
+      fenderFlare: 0.048,
+      waistPinch: 0.016,
+      doorScallop: 0.018,
+      tumblehome: 0.098,
+      roofStyle: 'hatch',
+      rearHaunchSwell: 0.032,
+    };
+  }
+  if (key === 'vw_golf') {
+    return {
+      noseLowY: H * 0.15,
+      noseBrowY: H * 0.66,
+      cowlY: H * 0.98,
+      beltRearY: H * 1.0,
+      tailY: H * 0.93,
+      diffuserY: H * 0.17,
+      hoodCrown: 0.026,
+      fenderRidge: 0.024,
+      powerDome: 0.010,
+      noseTaper: 0.088,
+      tailTaper: 0.055,
+      frontSweep: 0.115,
+      rearSweep: 0.055,
+      fenderFlare: 0.044,
+      waistPinch: 0.016,
+      doorScallop: 0.022,
+      tumblehome: 0.072,
+      roofStyle: 'hatch',
+      rearHaunchSwell: 0.028,
+    };
+  }
+  if (key === 'subaru_wrx' || key === 'mitsubishi_evo_ix') {
+    const isEvo = key === 'mitsubishi_evo_ix';
+    return {
+      noseLowY: H * 0.16,
+      noseBrowY: isEvo ? H * 0.74 : H * 0.71,
+      cowlY: H * 0.97,
+      beltRearY: H * 1.01,
+      tailY: H * 0.94,
+      diffuserY: H * 0.18,
+      hoodCrown: 0.024,
+      fenderRidge: 0.028,
+      powerDome: isEvo ? 0.018 : 0.038,
+      noseTaper: isEvo ? 0.050 : 0.068,
+      tailTaper: 0.048,
+      frontSweep: isEvo ? 0.068 : 0.095,
+      rearSweep: 0.058,
+      fenderFlare: isEvo ? 0.072 : 0.064,
+      waistPinch: 0.020,
+      doorScallop: 0.024,
+      tumblehome: 0.068,
+      roofStyle: 'notchback',
+      rearHaunchSwell: 0.042,
+    };
+  }
+  if (key === 'mazda_miata') {
+    return {
+      noseLowY: H * 0.12,
+      noseBrowY: H * 0.54,
+      cowlY: H * 0.94,
+      beltRearY: H * 0.98,
+      tailY: H * 0.89,
+      diffuserY: H * 0.18,
+      hoodCrown: 0.022,
+      fenderRidge: 0.072,
+      powerDome: 0.0,
+      noseTaper: 0.132,
+      tailTaper: 0.105,
+      frontSweep: 0.185,
+      rearSweep: 0.13,
+      fenderFlare: 0.056,
+      waistPinch: 0.064,
+      doorScallop: 0.036,
+      tumblehome: 0.095,
+      roofStyle: 'teardrop',
+      rearHaunchSwell: 0.072,
+    };
+  }
+  if (key === 'mazda_rx7_fd' || key === 'nissan_silvia_s15') {
+    const isFd = key === 'mazda_rx7_fd';
+    return {
+      noseLowY: H * 0.12,
+      noseBrowY: isFd ? H * 0.50 : H * 0.60,
+      cowlY: H * 0.95,
+      beltRearY: H * 1.02,
+      tailY: H * 0.92,
+      diffuserY: H * 0.19,
+      hoodCrown: 0.026,
+      fenderRidge: isFd ? 0.082 : 0.046,
+      powerDome: isFd ? 0.0 : 0.014,
+      noseTaper: isFd ? 0.138 : 0.102,
+      tailTaper: isFd ? 0.090 : 0.068,
+      frontSweep: isFd ? 0.20 : 0.145,
+      rearSweep: isFd ? 0.125 : 0.085,
+      fenderFlare: isFd ? 0.056 : 0.048,
+      waistPinch: isFd ? 0.068 : 0.038,
+      doorScallop: 0.038,
+      tumblehome: 0.088,
+      roofStyle: 'fastback',
+      doubleBubble: isFd,
+      rearHaunchSwell: isFd ? 0.076 : 0.052,
+    };
+  }
+  if (key === 'ford_mustang_gt' || key === 'plymouth_barracuda') {
+    const isCuda = key === 'plymouth_barracuda';
+    return {
+      noseLowY: isCuda ? H * 0.19 : H * 0.16,
+      noseBrowY: isCuda ? H * 0.81 : H * 0.72,
+      cowlY: H * 0.99,
+      beltRearY: H * 1.03,
+      tailY: H * 0.94,
+      diffuserY: H * 0.19,
+      hoodCrown: 0.028,
+      fenderRidge: isCuda ? 0.024 : 0.038,
+      powerDome: isCuda ? 0.052 : 0.042,
+      noseTaper: isCuda ? 0.032 : 0.086,
+      tailTaper: isCuda ? 0.028 : 0.058,
+      frontSweep: isCuda ? 0.036 : 0.138,
+      rearSweep: isCuda ? 0.030 : 0.085,
+      fenderFlare: 0.056,
+      waistPinch: isCuda ? 0.024 : 0.038,
+      doorScallop: isCuda ? 0.020 : 0.036,
+      tumblehome: 0.068,
+      roofStyle: 'fastback',
+      rearHaunchSwell: 0.066,
+    };
+  }
+  if (key === 'honda_nsx') {
+    return {
+      noseLowY: H * 0.10,
+      noseBrowY: H * 0.47,
+      cowlY: H * 0.91,
+      beltRearY: H * 1.03,
+      tailY: H * 0.94,
+      diffuserY: H * 0.21,
+      hoodCrown: 0.018,
+      fenderRidge: 0.088,
+      powerDome: 0.0,
+      noseTaper: 0.132,
+      tailTaper: 0.068,
+      frontSweep: 0.195,
+      rearSweep: 0.10,
+      fenderFlare: 0.054,
+      waistPinch: 0.058,
+      doorScallop: 0.056,
+      tumblehome: 0.095,
+      roofStyle: 'canopy',
+      rearHaunchSwell: 0.064,
+    };
+  }
+  if (key === 'dodge_viper') {
+    return {
+      noseLowY: H * 0.11,
+      noseBrowY: H * 0.56,
+      cowlY: H * 0.96,
+      beltRearY: H * 1.05,
+      tailY: H * 0.94,
+      diffuserY: H * 0.20,
+      hoodCrown: 0.032,
+      fenderRidge: 0.088,
+      powerDome: 0.036,
+      noseTaper: 0.135,
+      tailTaper: 0.075,
+      frontSweep: 0.21,
+      rearSweep: 0.125,
+      fenderFlare: 0.072,
+      waistPinch: 0.076,
+      doorScallop: 0.054,
+      tumblehome: 0.096,
+      roofStyle: 'canopy',
+      doubleBubble: true,
+      rearHaunchSwell: 0.094,
+    };
+  }
+  if (key === 'pagani_huayra' || key === 'mclaren_p1' || key === 'ferrari_laferrari') {
+    const isLaF = key === 'ferrari_laferrari';
+    const isP1 = key === 'mclaren_p1';
+    return {
+      noseLowY: H * 0.08,
+      noseBrowY: isLaF ? H * 0.42 : isP1 ? H * 0.44 : H * 0.46,
+      cowlY: H * 0.90,
+      beltRearY: H * 1.06,
+      tailY: H * 0.94,
+      diffuserY: H * 0.22,
+      hoodCrown: 0.018,
+      fenderRidge: isLaF ? 0.128 : 0.115,
+      powerDome: 0.0,
+      noseTaper: isLaF ? 0.162 : 0.150,
+      tailTaper: 0.085,
+      frontSweep: isLaF ? 0.25 : 0.23,
+      rearSweep: 0.135,
+      fenderFlare: 0.062,
+      waistPinch: isP1 ? 0.088 : 0.074,
+      doorScallop: isP1 ? 0.084 : 0.068,
+      tumblehome: 0.105,
+      roofStyle: 'canopy',
+      doubleBubble: key === 'pagani_huayra',
+      rearHaunchSwell: 0.076,
     };
   }
   const isSedan =
@@ -901,19 +1376,34 @@ function buildLoftedGreenhouseParts(
   const isNotch = spec.roofStyle === 'notchback';
   const isCanopy = spec.roofStyle === 'canopy';
   const isTeardrop = spec.roofStyle === 'teardrop';
-  const isJetVisor = key === 'koenigsegg' || key === 'koenigsegg_absolut' || key === 'mcmurtry';
+  const isJetVisor =
+    key === 'koenigsegg' ||
+    key === 'koenigsegg_absolut' ||
+    key === 'mcmurtry' ||
+    key === 'pagani_huayra';
 
   // Windshield top Z, rear window top Z, roof height drop
-  const wsTopZ = isSuv
-    ? wsBotZ + cLen * 0.165
-    : isNotch
-    ? wsBotZ + cLen * 0.27
-    : wsBotZ + cLen * 0.34;
+  const wsTopZ =
+    key === 'pickup_ram'
+      ? wsBotZ + cLen * 0.22
+      : key === 'mini_cooper' || key === 'reliant_robin'
+      ? wsBotZ + cLen * 0.14
+      : isSuv
+      ? wsBotZ + cLen * 0.165
+      : isNotch
+      ? wsBotZ + cLen * 0.27
+      : wsBotZ + cLen * 0.34;
   const rwTopZ =
-    key === 'pickup_crew'
+    key === 'pickup_ram'
+      ? rwBotZ - cLen * 0.13
+      : key.startsWith('pickup_')
       ? rwBotZ - cLen * 0.055
       : key === 'escalade' || key === 'suv_offroad'
       ? rwBotZ - cLen * 0.055
+      : key === 'mini_cooper' || key === 'vw_golf'
+      ? rwBotZ - cLen * 0.14
+      : key === 'vw_beetle'
+      ? rwBotZ - cLen * 0.56
       : isSuv
       ? rwBotZ - cLen * 0.095
       : isHatch
@@ -925,15 +1415,18 @@ function buildLoftedGreenhouseParts(
       : rwBotZ - cLen * 0.35;
 
   const wsTopY = isSuv ? roofPeakY - 0.020 : roofPeakY - 0.035;
-  const rwTopY = isSuv
-    ? roofPeakY - 0.010
-    : isTeardrop || isCanopy
-    ? roofPeakY - cH * 0.14
-    : roofPeakY - cH * 0.05;
+  const rwTopY =
+    key === 'vw_beetle'
+      ? roofPeakY - cH * 0.22
+      : isSuv
+      ? roofPeakY - 0.010
+      : isTeardrop || isCanopy
+      ? roofPeakY - cH * 0.14
+      : roofPeakY - cH * 0.05;
 
   // Beltline vs Roof widths (true automotive tumblehome!)
   const beltHalfW = dim.width * 0.5 * (1 - spec.tumblehome * 0.72) * (dim.cabinWidthRatio / 0.80);
-  const roofHalfW = beltHalfW * (isSuv ? 0.90 : isNotch ? 0.80 : 0.76);
+  const roofHalfW = beltHalfW * (isSuv ? 0.90 : key === 'mini_cooper' ? 0.88 : isNotch ? 0.80 : 0.76);
   const wsBotHalfW = beltHalfW * (isJetVisor ? 0.90 : 0.94);
   const rwBotHalfW = beltHalfW * (key === 'escalade' ? 0.955 : isSuv ? 0.93 : isTeardrop ? 0.78 : 0.88);
   const wsTopHalfW = roofHalfW * (isJetVisor ? 0.92 : 0.96);
@@ -1224,12 +1717,36 @@ export type HeadlightDesignId =
   | 'corvette_c8'
   | 'escalade'
   | 'pickup_truck'
+  | 'pickup_jeep'
+  | 'pickup_rivian'
+  | 'pickup_hummer'
+  | 'pickup_chevy'
+  | 'pickup_ram'
+  | 'pickup_tacoma'
   | 'suv_offroad'
   | 'porsche_911'
   | 'huracan'
+  | 'aventador'
   | 'bugatti_chiron'
   | 'koenigsegg'
   | 'nevera'
+  | 'subaru_wrx'
+  | 'vw_golf'
+  | 'mazda_miata'
+  | 'pagani_huayra'
+  | 'mclaren_p1'
+  | 'ferrari_laferrari'
+  | 'dodge_viper'
+  | 'plymouth_barracuda'
+  | 'ford_mustang_gt'
+  | 'reliant_robin'
+  | 'vw_beetle'
+  | 'mini_cooper'
+  | 'fiat_500_abarth'
+  | 'mazda_rx7_fd'
+  | 'mitsubishi_evo_ix'
+  | 'honda_nsx'
+  | 'nissan_silvia_s15'
   | 'civ_sedan'
   | 'civ_suv'
   | 'civ_coupe';
@@ -1364,18 +1881,107 @@ export function resolveStreetCarSilhouette(
     wheelRadius = 0.415;
     baseY = 0.24;
   } else if (archetype === 'pickup_crew') {
-    key = 'pickup_crew';
-    const isHeavy = trimId.includes('trx') || trimId.includes('raptor_r') || trimId.includes('hummer') || trimId.includes('mammoth');
-    const isCompact = trimId.includes('maverick');
-    carWidth = isHeavy ? 2.26 : isCompact ? 1.98 : 2.12;
-    carLen = isHeavy ? 5.56 : isCompact ? 5.02 : 5.32;
-    lowerH = isHeavy ? 0.90 : 0.82;
-    cabinH = 0.66;
-    cabinLen = 2.08;
-    cabinZ = -0.34; // Crew cab set ahead of rear open cargo bed
-    cabinWidthRatio = 0.84;
-    wheelRadius = isHeavy ? 0.465 : 0.425;
-    baseY = isHeavy ? 0.34 : 0.28;
+    if (trimId.includes('maverick')) {
+      key = 'pickup_compact';
+      carWidth = 1.94;
+      carLen = 4.98;
+      lowerH = 0.74;
+      cabinH = 0.60;
+      cabinLen = 2.18;
+      cabinZ = -0.32;
+      cabinWidthRatio = 0.85;
+      wheelRadius = 0.39;
+      baseY = 0.24;
+    } else if (trimId.includes('gladiator')) {
+      key = 'pickup_jeep';
+      carWidth = 1.98;
+      carLen = 5.38;
+      lowerH = 0.82;
+      cabinH = 0.67;
+      cabinLen = 1.98;
+      cabinZ = -0.30;
+      cabinWidthRatio = 0.76;
+      wheelRadius = 0.445;
+      baseY = 0.31;
+    } else if (trimId.includes('tacoma')) {
+      key = 'pickup_tacoma';
+      carWidth = 2.04;
+      carLen = 5.26;
+      lowerH = 0.80;
+      cabinH = 0.64;
+      cabinLen = 2.02;
+      cabinZ = -0.36;
+      cabinWidthRatio = 0.83;
+      wheelRadius = 0.425;
+      baseY = 0.29;
+    } else if (trimId.includes('ranger_raptor')) {
+      key = 'pickup_ford';
+      carWidth = 2.06;
+      carLen = 5.24;
+      lowerH = 0.81;
+      cabinH = 0.64;
+      cabinLen = 2.04;
+      cabinZ = -0.35;
+      cabinWidthRatio = 0.83;
+      wheelRadius = 0.425;
+      baseY = 0.28;
+    } else if (trimId.includes('silverado')) {
+      key = 'pickup_silverado';
+      carWidth = 2.18;
+      carLen = 5.52;
+      lowerH = 0.87;
+      cabinH = 0.68;
+      cabinLen = 2.18;
+      cabinZ = -0.34;
+      cabinWidthRatio = 0.85;
+      wheelRadius = 0.445;
+      baseY = 0.31;
+    } else if (trimId.includes('trx') || trimId.includes('mammoth')) {
+      key = 'pickup_ram';
+      carWidth = 2.24;
+      carLen = 5.58;
+      lowerH = 0.88;
+      cabinH = 0.67;
+      cabinLen = 2.26;
+      cabinZ = -0.26;
+      cabinWidthRatio = 0.84;
+      wheelRadius = 0.46;
+      baseY = 0.32;
+    } else if (trimId.includes('r1t')) {
+      key = 'pickup_rivian';
+      carWidth = 2.12;
+      carLen = 5.38;
+      lowerH = 0.83;
+      cabinH = 0.65;
+      cabinLen = 2.14;
+      cabinZ = -0.26;
+      cabinWidthRatio = 0.86;
+      wheelRadius = 0.445;
+      baseY = 0.33;
+    } else if (trimId.includes('hummer')) {
+      key = 'pickup_hummer';
+      carWidth = 2.34;
+      carLen = 5.50;
+      lowerH = 0.92;
+      cabinH = 0.70;
+      cabinLen = 2.24;
+      cabinZ = -0.22;
+      cabinWidthRatio = 0.86;
+      wheelRadius = 0.485;
+      baseY = 0.38;
+    } else {
+      // Ford F-150 Raptor / Raptor R
+      key = 'pickup_ford';
+      carWidth = 2.28;
+      carLen = 5.62;
+      lowerH = 0.91;
+      cabinH = 0.70;
+      cabinLen = 2.12;
+      cabinZ = -0.38;
+      cabinWidthRatio = 0.86;
+      wheelRadius = 0.475;
+      baseY = 0.36;
+    }
   } else if (archetype === 'suv_offroad') {
     key = 'suv_offroad';
     const isExtremeLift =
@@ -1427,6 +2033,17 @@ export function resolveStreetCarSilhouette(
     cabinWidthRatio = 0.75;
     wheelRadius = 0.33;
     baseY = 0.12;
+  } else if (archetype === 'lamborghini_aventador') {
+    key = 'aventador';
+    carWidth = 2.14;
+    carLen = 4.79;
+    lowerH = 0.53;
+    cabinH = 0.34;
+    cabinLen = 1.98;
+    cabinZ = -0.18;
+    cabinWidthRatio = 0.74;
+    wheelRadius = 0.34;
+    baseY = 0.11;
   } else if (archetype === 'mcmurtry_speirling') {
     key = 'mcmurtry';
     carWidth = 1.66;
@@ -1460,6 +2077,182 @@ export function resolveStreetCarSilhouette(
     cabinWidthRatio = 0.75;
     wheelRadius = 0.335;
     baseY = 0.12;
+  } else if (archetype === 'reliant_robin') {
+    key = 'reliant_robin';
+    carWidth = 1.44;
+    carLen = 3.36;
+    lowerH = 0.60;
+    cabinH = 0.56;
+    cabinLen = 2.02;
+    cabinZ = 0.32;
+    cabinWidthRatio = 0.84;
+    wheelRadius = 0.265;
+    baseY = 0.14;
+  } else if (archetype === 'fiat_500_abarth') {
+    key = 'fiat_500_abarth';
+    carWidth = 1.66;
+    carLen = 3.64;
+    lowerH = 0.64;
+    cabinH = 0.54;
+    cabinLen = 2.24;
+    cabinZ = 0.24;
+    cabinWidthRatio = 0.84;
+    wheelRadius = 0.305;
+    baseY = 0.13;
+  } else if (archetype === 'vw_beetle') {
+    key = 'vw_beetle';
+    carWidth = 1.82;
+    carLen = 4.24;
+    lowerH = 0.64;
+    cabinH = 0.56;
+    cabinLen = 2.38;
+    cabinZ = 0.08;
+    cabinWidthRatio = 0.79;
+    wheelRadius = 0.33;
+    baseY = 0.15;
+  } else if (archetype === 'mini_cooper') {
+    key = 'mini_cooper';
+    carWidth = 1.76;
+    carLen = 3.88;
+    lowerH = 0.62;
+    cabinH = 0.50;
+    cabinLen = 2.28;
+    cabinZ = 0.28;
+    cabinWidthRatio = 0.85;
+    wheelRadius = 0.315;
+    baseY = 0.13;
+  } else if (archetype === 'mazda_miata') {
+    key = 'mazda_miata';
+    carWidth = 1.76;
+    carLen = 3.92;
+    lowerH = 0.56;
+    cabinH = 0.38;
+    cabinLen = 1.62;
+    cabinZ = 0.34;
+    cabinWidthRatio = 0.78;
+    wheelRadius = 0.315;
+    baseY = 0.12;
+  } else if (archetype === 'vw_golf') {
+    key = 'vw_golf';
+    carWidth = 1.82;
+    carLen = 4.28;
+    lowerH = 0.64;
+    cabinH = 0.48;
+    cabinLen = 2.48;
+    cabinZ = 0.24;
+    cabinWidthRatio = 0.84;
+    wheelRadius = 0.33;
+    baseY = 0.13;
+  } else if (archetype === 'subaru_wrx' || archetype === 'mitsubishi_evo_ix') {
+    key = archetype;
+    carWidth = aeroStyle === 'widebody_gt' ? 1.94 : 1.86;
+    carLen = 4.56;
+    lowerH = 0.64;
+    cabinH = 0.46;
+    cabinLen = 2.28;
+    cabinZ = 0.06;
+    cabinWidthRatio = 0.82;
+    wheelRadius = 0.34;
+    baseY = 0.15;
+  } else if (archetype === 'nissan_silvia_s15') {
+    key = 'nissan_silvia_s15';
+    carWidth = aeroStyle === 'widebody_gt' ? 1.92 : 1.80;
+    carLen = 4.44;
+    lowerH = 0.58;
+    cabinH = 0.40;
+    cabinLen = 1.96;
+    cabinZ = 0.14;
+    cabinWidthRatio = 0.79;
+    wheelRadius = 0.33;
+    baseY = 0.13;
+  } else if (archetype === 'mazda_rx7_fd') {
+    key = 'mazda_rx7_fd';
+    carWidth = aeroStyle === 'widebody_gt' ? 1.96 : 1.82;
+    carLen = 4.30;
+    lowerH = 0.55;
+    cabinH = 0.37;
+    cabinLen = 1.84;
+    cabinZ = 0.24;
+    cabinWidthRatio = 0.77;
+    wheelRadius = 0.325;
+    baseY = 0.12;
+  } else if (archetype === 'ford_mustang_gt') {
+    key = 'ford_mustang_gt';
+    carWidth = aeroStyle === 'widebody_gt' ? 2.02 : 1.94;
+    carLen = 4.81;
+    lowerH = 0.64;
+    cabinH = 0.42;
+    cabinLen = 2.04;
+    cabinZ = 0.18;
+    cabinWidthRatio = 0.79;
+    wheelRadius = 0.345;
+    baseY = 0.14;
+  } else if (archetype === 'plymouth_barracuda') {
+    key = 'plymouth_barracuda';
+    carWidth = 1.96;
+    carLen = 4.74;
+    lowerH = 0.66;
+    cabinH = 0.42;
+    cabinLen = 1.96;
+    cabinZ = 0.16;
+    cabinWidthRatio = 0.79;
+    wheelRadius = 0.35;
+    baseY = 0.15;
+  } else if (archetype === 'honda_nsx') {
+    key = 'honda_nsx';
+    carWidth = 1.92;
+    carLen = 4.46;
+    lowerH = 0.53;
+    cabinH = 0.35;
+    cabinLen = 1.92;
+    cabinZ = -0.22;
+    cabinWidthRatio = 0.76;
+    wheelRadius = 0.33;
+    baseY = 0.12;
+  } else if (archetype === 'dodge_viper') {
+    key = 'dodge_viper';
+    carWidth = 2.02;
+    carLen = 4.48;
+    lowerH = 0.56;
+    cabinH = 0.36;
+    cabinLen = 1.54;
+    cabinZ = 0.44;
+    cabinWidthRatio = 0.76;
+    wheelRadius = 0.34;
+    baseY = 0.12;
+  } else if (archetype === 'mclaren_p1') {
+    key = 'mclaren_p1';
+    carWidth = 2.06;
+    carLen = 4.59;
+    lowerH = 0.53;
+    cabinH = 0.35;
+    cabinLen = 1.88;
+    cabinZ = -0.18;
+    cabinWidthRatio = 0.73;
+    wheelRadius = 0.335;
+    baseY = 0.11;
+  } else if (archetype === 'ferrari_laferrari') {
+    key = 'ferrari_laferrari';
+    carWidth = 2.10;
+    carLen = 4.70;
+    lowerH = 0.52;
+    cabinH = 0.34;
+    cabinLen = 1.86;
+    cabinZ = -0.16;
+    cabinWidthRatio = 0.72;
+    wheelRadius = 0.34;
+    baseY = 0.11;
+  } else if (archetype === 'pagani_huayra') {
+    key = 'pagani_huayra';
+    carWidth = 2.08;
+    carLen = 4.62;
+    lowerH = 0.53;
+    cabinH = 0.35;
+    cabinLen = 1.84;
+    cabinZ = -0.14;
+    cabinWidthRatio = 0.72;
+    wheelRadius = 0.335;
+    baseY = 0.11;
   } else {
     key = aeroStyle === 'absolut_fins' ? 'koenigsegg_absolut' : 'koenigsegg';
     carWidth = 2.14;
@@ -1487,8 +2280,14 @@ export function resolveStreetCarSilhouette(
       cabinWidthRatio,
       wheelRadius,
       baseY,
-      frontAxleZ: -carLen * 0.31,
-      rearAxleZ: carLen * 0.31,
+      frontAxleZ:
+        key === 'mini_cooper' || key === 'fiat_500_abarth' || key === 'vw_golf'
+          ? -carLen * 0.33
+          : -carLen * 0.31,
+      rearAxleZ:
+        key === 'mini_cooper' || key === 'fiat_500_abarth' || key === 'vw_golf' || key === 'reliant_robin'
+          ? carLen * 0.33
+          : carLen * 0.31,
       tireWidth,
       wheelCenterX,
     },
@@ -1757,6 +2556,19 @@ function getHeadlightSilhouettePoints(design: HeadlightDesignId): {
         wrap: 0.55,
         tiltBack: 0.64,
       };
+    case 'aventador':
+      return {
+        pts: [
+          [-0.22, -0.024],
+          [0.03, -0.040],
+          [0.23, 0.016],
+          [0.20, 0.058],
+          [0.0, 0.044],
+          [-0.19, 0.006],
+        ],
+        wrap: 1.24,
+        tiltBack: 0.46,
+      };
     case 'huracan':
       return {
         pts: [
@@ -1821,6 +2633,62 @@ function getHeadlightSilhouettePoints(design: HeadlightDesignId): {
         wrap: 0.34,
         tiltBack: 0.04,
       };
+    case 'pickup_jeep':
+      return {
+        pts: [
+          [-0.11, -0.105],
+          [0.11, -0.105],
+          [0.12, 0.105],
+          [-0.12, 0.105],
+        ],
+        wrap: 0.08,
+        tiltBack: 0.02,
+      };
+    case 'pickup_rivian':
+      return {
+        pts: [
+          [-0.068, -0.135],
+          [0.068, -0.135],
+          [0.074, 0.135],
+          [-0.074, 0.135],
+        ],
+        wrap: 0.14,
+        tiltBack: 0.04,
+      };
+    case 'pickup_hummer':
+      return {
+        pts: [
+          [-0.22, -0.045],
+          [0.22, -0.045],
+          [0.23, 0.045],
+          [-0.23, 0.045],
+        ],
+        wrap: 0.18,
+        tiltBack: 0.02,
+      };
+    case 'pickup_chevy':
+      return {
+        pts: [
+          [-0.19, -0.082],
+          [0.19, -0.082],
+          [0.22, 0.082],
+          [-0.20, 0.082],
+        ],
+        wrap: 0.32,
+        tiltBack: 0.06,
+      };
+    case 'pickup_ram':
+    case 'pickup_tacoma':
+      return {
+        pts: [
+          [-0.22, -0.054],
+          [0.19, -0.058],
+          [0.23, 0.042],
+          [-0.21, 0.056],
+        ],
+        wrap: 0.40,
+        tiltBack: 0.08,
+      };
     case 'pickup_truck':
     case 'suv_offroad':
       return {
@@ -1884,6 +2752,104 @@ function getHeadlightSilhouettePoints(design: HeadlightDesignId): {
         ],
         wrap: 0.86,
         tiltBack: 0.28,
+      };
+    case 'vw_beetle':
+    case 'mini_cooper':
+    case 'fiat_500_abarth':
+      return {
+        pts: [
+          [-0.10, -0.092],
+          [0.02, -0.108],
+          [0.11, -0.052],
+          [0.12, 0.052],
+          [0.02, 0.108],
+          [-0.09, 0.075],
+          [-0.12, 0.0],
+        ],
+        wrap: 0.42,
+        tiltBack: 0.35,
+      };
+    case 'reliant_robin':
+      return {
+        pts: [
+          [-0.15, -0.052],
+          [0.15, -0.052],
+          [0.16, 0.052],
+          [-0.16, 0.052],
+        ],
+        wrap: 0.15,
+        tiltBack: 0.06,
+      };
+    case 'subaru_wrx':
+    case 'mitsubishi_evo_ix':
+    case 'vw_golf':
+    case 'nissan_silvia_s15':
+      return {
+        pts: [
+          [-0.20, -0.036],
+          [0.08, -0.040],
+          [0.21, 0.012],
+          [0.18, 0.055],
+          [-0.12, 0.036],
+          [-0.21, -0.004],
+        ],
+        wrap: 0.78,
+        tiltBack: 0.22,
+      };
+    case 'ford_mustang_gt':
+      return {
+        pts: [
+          [-0.21, -0.030],
+          [0.14, -0.036],
+          [0.22, 0.014],
+          [0.17, 0.046],
+          [-0.17, 0.036],
+          [-0.22, 0.004],
+        ],
+        wrap: 0.76,
+        tiltBack: 0.16,
+      };
+    case 'plymouth_barracuda':
+      return {
+        pts: [
+          [-0.21, -0.052],
+          [0.20, -0.052],
+          [0.22, 0.052],
+          [-0.21, 0.052],
+        ],
+        wrap: 0.22,
+        tiltBack: 0.04,
+      };
+    case 'mazda_miata':
+    case 'mazda_rx7_fd':
+    case 'honda_nsx':
+    case 'dodge_viper':
+      return {
+        pts: [
+          [-0.19, -0.036],
+          [0.04, -0.042],
+          [0.21, 0.014],
+          [0.19, 0.058],
+          [-0.06, 0.038],
+          [-0.20, 0.002],
+        ],
+        wrap: 0.92,
+        tiltBack: 0.34,
+      };
+    case 'pagani_huayra':
+    case 'mclaren_p1':
+    case 'ferrari_laferrari':
+      return {
+        pts: [
+          [-0.20, -0.036],
+          [0.04, -0.044],
+          [0.22, 0.028],
+          [0.20, 0.082],
+          [0.02, 0.068],
+          [-0.18, 0.008],
+        ],
+        wrap: 1.18,
+        tiltBack: 0.48,
       };
     case 'civ_sedan':
     default:
@@ -2024,25 +2990,32 @@ function addSignatureHeadlightCluster(
     outerLoop.rotation.z = side > 0 ? -Math.PI / 2 : Math.PI / 2;
     outerLoop.position.set(side * 0.14, 0.002, -0.021);
     pod.add(outerLoop);
-  } else if (design === 'huracan') {
-    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.013, 0.024), drlMat);
+  } else if (design === 'huracan' || design === 'aventador') {
+    const stem = new THREE.Mesh(new THREE.BoxGeometry(design === 'aventador' ? 0.22 : 0.20, 0.013, 0.024), drlMat);
     stem.rotation.z = side * 0.10;
     stem.position.set(-side * 0.055, -0.006, -0.018);
     pod.add(stem);
 
-    const upperFork = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.012, 0.024), drlMat);
+    const upperFork = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.012, 0.024), drlMat);
     upperFork.rotation.z = side * 0.44;
     upperFork.position.set(side * 0.09, 0.018, -0.016);
     pod.add(upperFork);
 
-    const lowerFork = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.012, 0.024), drlMat);
+    const lowerFork = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.012, 0.024), drlMat);
     lowerFork.rotation.z = side * -0.26;
     lowerFork.position.set(side * 0.09, -0.018, -0.016);
     pod.add(lowerFork);
 
-    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.028, 0.024), mats.headMat);
+    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.028, 0.024), mats.headMat);
     eye.position.set(side * 0.02, 0.005, -0.015);
     pod.add(eye);
+
+    if (design === 'aventador') {
+      const innerBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.011, 0.024), drlMat);
+      innerBar.rotation.z = side * -0.35;
+      innerBar.position.set(-side * 0.09, 0.016, -0.016);
+      pod.add(innerBar);
+    }
   } else if (design === 'bmw_m4') {
     for (const px of [-0.075, 0.075]) {
       const proj = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.03, 12), mats.headMat);
@@ -2182,6 +3155,157 @@ function addSignatureHeadlightCluster(
       tick.position.set(side * tx, -0.012 + idx * 0.014, -0.016);
       pod.add(tick);
     }
+  } else if (design === 'pickup_jeep') {
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.011, 8, 22), drlMat);
+    halo.position.set(0, 0, -0.020);
+    pod.add(halo);
+    const innerBar = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.022, 0.026), mats.headMat);
+    innerBar.position.set(0, 0, -0.016);
+    pod.add(innerBar);
+  } else if (design === 'pickup_rivian') {
+    // Vertical capsule stadium DRL + twin vertical projectors
+    const stadiumTop = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.010, 8, 18), drlMat);
+    stadiumTop.scale.set(0.95, 1.85, 1.0);
+    stadiumTop.position.set(0, 0, -0.022);
+    pod.add(stadiumTop);
+    for (const py of [-0.042, 0.042]) {
+      const proj = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.03, 12), mats.headMat);
+      proj.rotation.x = Math.PI / 2;
+      proj.position.set(0, py, -0.016);
+      pod.add(proj);
+    }
+  } else if (design === 'pickup_hummer') {
+    for (const px of [-0.11, 0, 0.11]) {
+      const podLed = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.036, 0.026), drlMat);
+      podLed.position.set(side * px, 0, -0.019);
+      pod.add(podLed);
+    }
+  } else if (design === 'pickup_chevy') {
+    // Split dual-tier Chevy C-LED DRL + stacked projector cubes
+    const cTop = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.014, 0.024), drlMat);
+    cTop.position.set(0, 0.048, -0.021);
+    pod.add(cTop);
+    const cOuter = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.11, 0.024), drlMat);
+    cOuter.position.set(side * 0.145, 0.0, -0.021);
+    pod.add(cOuter);
+    const cMid = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.012, 0.024), drlMat);
+    cMid.position.set(side * 0.02, -0.038, -0.021);
+    pod.add(cMid);
+    for (const py of [-0.015, 0.022]) {
+      const proj = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.028, 0.028), mats.headMat);
+      proj.position.set(-side * 0.04, py, -0.016);
+      pod.add(proj);
+    }
+  } else if (design === 'pickup_ram' || design === 'pickup_tacoma') {
+    for (const px of [-0.085, 0.065]) {
+      const proj = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.032, 0.03), mats.headMat);
+      proj.position.set(side * px, 0.0, -0.017);
+      pod.add(proj);
+    }
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.013, 0.024), drlMat);
+    brow.rotation.z = side * (design === 'pickup_ram' ? 0.06 : 0.14);
+    brow.position.set(0, 0.034, -0.021);
+    pod.add(brow);
+    if (design === 'pickup_tacoma') {
+      const amberFang = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.038, 0.024), mats.amberMat);
+      amberFang.position.set(side * 0.155, -0.014, -0.018);
+      pod.add(amberFang);
+    }
+  } else if (design === 'pickup_truck') {
+    // Ford F-150 / Ranger / Maverick signature C-clamp DRL + dual stacked reflectors
+    const cVert = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.108, 0.024), drlMat);
+    cVert.position.set(side * 0.155, 0, -0.021);
+    pod.add(cVert);
+    const cTop = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.014, 0.024), drlMat);
+    cTop.position.set(side * 0.03, 0.048, -0.021);
+    pod.add(cTop);
+    const cBot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.014, 0.024), drlMat);
+    cBot.position.set(side * 0.03, -0.048, -0.021);
+    pod.add(cBot);
+    for (const py of [-0.022, 0.022]) {
+      const proj = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.028, 0.028), mats.headMat);
+      proj.position.set(-side * 0.045, py, -0.016);
+      pod.add(proj);
+    }
+  } else if (design === 'vw_beetle' || design === 'mini_cooper' || design === 'fiat_500_abarth') {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.011, 8, 22), drlMat);
+    ring.position.set(0, 0, -0.020);
+    pod.add(ring);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.038, 12, 10), mats.headMat);
+    bulb.position.set(0, 0, -0.016);
+    pod.add(bulb);
+    if (design === 'fiat_500_abarth') {
+      const lowerPod = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.03, 12), drlMat);
+      lowerPod.rotation.x = Math.PI / 2;
+      lowerPod.position.set(0, -0.09, -0.018);
+      pod.add(lowerPod);
+    }
+  } else if (design === 'ford_mustang_gt') {
+    for (const [idx, tx] of [-0.075, -0.02, 0.035].entries()) {
+      const triBar = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.044, 0.024), drlMat);
+      triBar.rotation.z = side * -0.22;
+      triBar.position.set(side * tx, 0.002 + idx * 0.005, -0.020);
+      pod.add(triBar);
+    }
+    const mainEye = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.030, 0.026), mats.headMat);
+    mainEye.position.set(side * 0.105, 0.008, -0.016);
+    pod.add(mainEye);
+  } else if (design === 'plymouth_barracuda') {
+    for (const hx of [-0.088, 0.088]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 8, 18), mats.chromeMat);
+      ring.position.set(side * hx, 0, -0.019);
+      pod.add(ring);
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.040, 0.028, 14), mats.headMat);
+      lamp.rotation.x = Math.PI / 2;
+      lamp.position.set(side * hx, 0, -0.016);
+      pod.add(lamp);
+    }
+  } else if (design === 'subaru_wrx') {
+    const cTop = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.012, 0.024), drlMat);
+    cTop.position.set(0, 0.032, -0.020);
+    pod.add(cTop);
+    const cSide = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.068, 0.024), drlMat);
+    cSide.position.set(side * 0.11, 0, -0.020);
+    pod.add(cSide);
+    const cBot = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.012, 0.024), drlMat);
+    cBot.position.set(side * 0.02, -0.032, -0.020);
+    pod.add(cBot);
+    const proj = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.03, 12), mats.headMat);
+    proj.rotation.x = Math.PI / 2;
+    proj.position.set(-side * 0.04, 0, -0.016);
+    pod.add(proj);
+  } else if (design === 'mclaren_p1') {
+    const boomA = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.014, 0.024), drlMat);
+    boomA.rotation.z = side * 0.45;
+    boomA.position.set(side * 0.02, 0.008, -0.021);
+    pod.add(boomA);
+    const boomB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.014, 0.024), drlMat);
+    boomB.rotation.z = side * -0.25;
+    boomB.position.set(-side * 0.06, -0.026, -0.021);
+    pod.add(boomB);
+    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.026, 0.026), mats.headMat);
+    eye.position.set(0, 0.005, -0.016);
+    pod.add(eye);
+  } else if (design === 'pagani_huayra') {
+    for (const [px, py] of [
+      [-0.07, -0.01],
+      [0.06, 0.018],
+    ]) {
+      const jewel = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), mats.headMat);
+      jewel.position.set(side * px, py, -0.017);
+      pod.add(jewel);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.005, 6, 14), mats.chromeMat);
+      ring.position.set(side * px, py, -0.018);
+      pod.add(ring);
+    }
+  } else if (design === 'ferrari_laferrari') {
+    const fBlade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.014, 0.024), drlMat);
+    fBlade.rotation.z = side * 0.36;
+    fBlade.position.set(0, 0.012, -0.020);
+    pod.add(fBlade);
+    const proj = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.028, 0.026), mats.headMat);
+    proj.position.set(-side * 0.04, -0.008, -0.016);
+    pod.add(proj);
   } else {
     for (const px of [-0.075, 0.065]) {
       const proj = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.03, 12), mats.headMat);
@@ -2240,7 +3364,8 @@ export function buildSculptedStreetCarBody(
   archetype: StreetCarModelArchetype,
   trimId: string,
   aeroStyle: string,
-  mats: SculptedCarMaterials
+  mats: SculptedCarMaterials,
+  modConfig?: CarModConfig
 ): BodyDimensions {
   const { key, dim } = resolveStreetCarSilhouette(archetype, trimId, aeroStyle);
   const {
@@ -2262,8 +3387,11 @@ export function buildSculptedStreetCarBody(
   hullMesh.receiveShadow = presetCfg.shadowsEnabled;
   targetGroup.add(hullMesh);
 
-  const wellMesh = new THREE.Mesh(buildWheelWellLinersGeometry(dim), mats.darkGrilleMat);
-  targetGroup.add(wellMesh);
+  const isThreeWheeler = key === 'reliant_robin';
+  if (!isThreeWheeler) {
+    const wellMesh = new THREE.Mesh(buildWheelWellLinersGeometry(dim), mats.darkGrilleMat);
+    targetGroup.add(wellMesh);
+  }
 
   const isTruckOrSuv =
     archetype === 'cadillac_escalade' ||
@@ -2339,12 +3467,21 @@ export function buildSculptedStreetCarBody(
 
   const useCarbonRoof =
     archetype === 'bmw_m4' ||
+    archetype === 'ferrari_laferrari' ||
+    archetype === 'mclaren_p1' ||
+    archetype === 'honda_nsx' ||
+    archetype === 'pagani_huayra' ||
     trimId === 'camry_xse_v6' ||
     trimId === 'camry_trd_v6' ||
     trimId === 'gtr_r35_nismo' ||
     trimId === 'jesko_absolut_knc_gold';
 
-  const roofMesh = new THREE.Mesh(pillarRoofGeo, useCarbonRoof ? mats.carbonMat : mats.bodyMat);
+  const useContrastAccentRoof = archetype === 'mini_cooper';
+
+  const roofMesh = new THREE.Mesh(
+    pillarRoofGeo,
+    useContrastAccentRoof ? mats.accentMat : useCarbonRoof ? mats.carbonMat : mats.bodyMat
+  );
   roofMesh.castShadow = true;
   targetGroup.add(roofMesh);
 
@@ -2550,7 +3687,8 @@ export function buildSculptedStreetCarBody(
     centerSplitterStrut.position.set(0, baseChassisY + lowerH * 0.26, frontZ + 0.02);
     targetGroup.add(centerSplitterStrut);
 
-    // Clear Rear Engine Showcase Window + Red LT2/LT6 V8 Intake Manifold Visible Inside
+    // Clear Rear Engine Showcase Window + Red/Carbon LT2/LT6/LT7 V8 Intake Manifold Visible Inside
+    const isCorvetteZr1 = trimId === 'corvette_zr1' || trimId === 'corvette_zr1x';
     const engineBayGlass = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.042, 0.86), mats.glassMat);
     engineBayGlass.rotation.x = 0.08;
     engineBayGlass.position.set(0, baseChassisY + lowerH * 0.99, carLen * 0.22);
@@ -2562,6 +3700,22 @@ export function buildSculptedStreetCarBody(
     );
     v8Manifold.position.set(0, baseChassisY + lowerH * 0.94, carLen * 0.22);
     targetGroup.add(v8Manifold);
+
+    if (isCorvetteZr1) {
+      // Iconic C8 ZR1 Split Rear Window Carbon Spine + Front Flow-Through Hood Extractor Vent
+      const splitSpine = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.056, 0.92), mats.carbonMat);
+      splitSpine.rotation.x = 0.08;
+      splitSpine.position.set(0, baseChassisY + lowerH * 1.005, carLen * 0.22);
+      targetGroup.add(splitSpine);
+
+      const hoodExtractor = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.032, 0.34), mats.carbonMat);
+      hoodExtractor.position.set(0, baseChassisY + lowerH * 0.72, -carLen * 0.31);
+      targetGroup.add(hoodExtractor);
+
+      const hoodBezel = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.034, 0.24), mats.darkGrilleMat);
+      hoodBezel.position.set(0, baseChassisY + lowerH * 0.725, -carLen * 0.31);
+      targetGroup.add(hoodBezel);
+    }
 
     for (const side of [-1, 1]) {
       const intakeL = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.135, 0.065), mats.darkGrilleMat);
@@ -2594,9 +3748,9 @@ export function buildSculptedStreetCarBody(
       }
     }
 
-    if (trimId === 'corvette_z06' || trimId === 'corvette_z06_z07') {
+    if (trimId === 'corvette_z06' || trimId === 'corvette_z06_z07' || isCorvetteZr1) {
       for (const exX of [-0.14, -0.05, 0.05, 0.14]) {
-        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.12, 10), mats.chromeMat);
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.13, 10), mats.chromeMat);
         pipe.rotation.x = Math.PI / 2;
         pipe.position.set(exX, baseChassisY + 0.11, rearZ + 0.008);
         targetGroup.add(pipe);
@@ -2877,6 +4031,77 @@ export function buildSculptedStreetCarBody(
       sharkFin.position.set(0, baseChassisY + lowerH + 0.14, carLen * 0.26);
       targetGroup.add(sharkFin);
     }
+  } else if (archetype === 'lamborghini_aventador') {
+    // Flagship V12 Aventador front twin nostrils + central splitter mouth
+    const centerMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.64, 0.135, 0.075), mats.darkGrilleMat);
+    centerMouth.position.set(0, baseChassisY + lowerH * 0.25, frontZ + 0.028);
+    targetGroup.add(centerMouth);
+
+    const centralFin = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.085), mats.bodyMat);
+    centralFin.position.set(0, baseChassisY + lowerH * 0.27, frontZ + 0.024);
+    targetGroup.add(centralFin);
+
+    // Rear glass V12 showcase bay + dual gold/red V12 intake plenums
+    const v12Bay = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.042, 0.96), mats.glassMat);
+    v12Bay.rotation.x = 0.06;
+    v12Bay.position.set(0, baseChassisY + lowerH * 0.98, carLen * 0.20);
+    targetGroup.add(v12Bay);
+
+    for (const bx of [-0.14, 0.14]) {
+      const bank = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.62), mats.goldMat);
+      bank.position.set(bx, baseChassisY + lowerH * 0.94, carLen * 0.20);
+      targetGroup.add(bank);
+    }
+
+    // Signature central hexagonal quad exhaust cannon
+    const hexHousing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.125, 0.11), mats.carbonMat);
+    hexHousing.position.set(0, baseChassisY + 0.19, rearZ + 0.015);
+    targetGroup.add(hexHousing);
+    for (const [exX, exY] of [
+      [-0.10, 0.21],
+      [0.10, 0.21],
+      [-0.08, 0.155],
+      [0.08, 0.155],
+    ]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.13, 10), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(exX, baseChassisY + exY, rearZ + 0.022);
+      targetGroup.add(pipe);
+    }
+
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.88, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.02, hl.z + 0.04, hl.yaw, mats, 'aventador');
+
+      // Massive signature Aventador side intake pods behind doors with splitter strakes
+      const sidePod = new THREE.Mesh(new THREE.BoxGeometry(0.075, lowerH * 0.62, 0.62), mats.darkGrilleMat);
+      sidePod.position.set(side * (carWidth * 0.475), baseChassisY + lowerH * 0.56, 0.22);
+      targetGroup.add(sidePod);
+
+      const sideBlade = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.03, 0.66), mats.carbonMat);
+      sideBlade.rotation.x = -0.18;
+      sideBlade.position.set(side * (carWidth * 0.482), baseChassisY + lowerH * 0.60, 0.22);
+      targetGroup.add(sideBlade);
+
+      // Sharp Y-arrow taillights
+      const tlPos = evalFasciaAnchor(key, dim, side, 0.62, 0.72, 'rear');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.056, 0.058), mats.brakeMat);
+      tl.rotation.y = tlPos.yaw;
+      tl.position.set(tlPos.x, tlPos.y - 0.01, tlPos.z);
+      targetGroup.add(tl);
+
+      if (trimId === 'aventador_svj' || trimId === 'aventador_ultimae') {
+        const divePlane = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.024, 0.24), mats.carbonMat);
+        divePlane.position.set(side * (carWidth * 0.44), baseChassisY + lowerH * 0.34, frontZ + 0.22);
+        targetGroup.add(divePlane);
+      }
+    }
+
+    if (trimId === 'aventador_svj') {
+      const alaSpine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.54), mats.carbonMat);
+      alaSpine.position.set(0, baseChassisY + lowerH * 0.94 + cabinH + 0.02, cabinZ + 0.28);
+      targetGroup.add(alaSpine);
+    }
   } else if (archetype === 'mcmurtry_speirling') {
     const dorsalFin = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.22, 1.02), mats.accentMat);
     dorsalFin.position.set(0, baseChassisY + lowerH + 0.16, carLen * 0.24);
@@ -2990,6 +4215,410 @@ export function buildSculptedStreetCarBody(
       tl.position.set(tlPos.x, tlPos.y - 0.01, tlPos.z);
       targetGroup.add(tl);
     }
+  } else if (archetype === 'reliant_robin') {
+    // Signature 1-front-wheel British 3-wheeler fascia + chrome bumper + small black grille
+    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.84, 0.085, 0.08), mats.chromeMat);
+    frontBumper.position.set(0, baseChassisY + lowerH * 0.24, frontZ - 0.01);
+    targetGroup.add(frontBumper);
+    const grilleBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.44, 0.11, 0.065), mats.darkGrilleMat);
+    grilleBar.position.set(0, baseChassisY + lowerH * 0.56, frontZ + 0.01);
+    targetGroup.add(grilleBar);
+    const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.90, 0.085, 0.07), mats.chromeMat);
+    rearBumper.position.set(0, baseChassisY + lowerH * 0.22, rearZ + 0.01);
+    targetGroup.add(rearBumper);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.60, 0.72, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.025, hl.yaw, mats, 'reliant_robin');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.22, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.40), tlY, rearZ);
+      targetGroup.add(tl);
+    }
+    const peashooter = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.12, 8), mats.chromeMat);
+    peashooter.rotation.x = Math.PI / 2;
+    peashooter.position.set(-carWidth * 0.30, baseChassisY + 0.08, rearZ + 0.02);
+    targetGroup.add(peashooter);
+  } else if (archetype === 'fiat_500_abarth') {
+    const whisker = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.60, 0.032, 0.065), mats.chromeMat);
+    whisker.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.008);
+    targetGroup.add(whisker);
+    const scorpionBadge = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.075), mats.accentMat);
+    scorpionBadge.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.014);
+    targetGroup.add(scorpionBadge);
+    const lowerMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.68, 0.16, 0.065), mats.darkGrilleMat);
+    lowerMouth.position.set(0, baseChassisY + lowerH * 0.24, frontZ + 0.004);
+    targetGroup.add(lowerMouth);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.74, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.015, hl.yaw, mats, 'fiat_500_abarth');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.20, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.35), tlY, rearZ);
+      targetGroup.add(tl);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.07, carLen * 0.50), mats.accentMat);
+      stripe.position.set(side * (carWidth * 0.49), baseChassisY + lowerH * 0.26, 0.0);
+      targetGroup.add(stripe);
+      const exPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.12, 10), mats.chromeMat);
+      exPipe.rotation.x = Math.PI / 2;
+      exPipe.position.set(side * (carWidth * 0.28), baseChassisY + 0.10, rearZ + 0.01);
+      targetGroup.add(exPipe);
+    }
+  } else if (archetype === 'vw_beetle') {
+    const frontBumper = new THREE.Mesh(
+      new THREE.BoxGeometry(carWidth * 0.76, 0.09, 0.07),
+      trimId === 'beetle_classic_1600i' ? mats.chromeMat : mats.darkGrilleMat
+    );
+    frontBumper.position.set(0, baseChassisY + lowerH * 0.22, frontZ + 0.01);
+    targetGroup.add(frontBumper);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.84, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.03, hl.z + 0.05, hl.yaw, mats, 'vw_beetle');
+      const ovalTl = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.055, 16), mats.brakeMat);
+      ovalTl.rotation.x = Math.PI / 2;
+      ovalTl.scale.set(1.25, 0.75, 1.0);
+      ovalTl.position.set(side * (carWidth * 0.33), tlY - 0.04, rearZ - 0.03);
+      targetGroup.add(ovalTl);
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.12, 10), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(side * (carWidth * 0.25), baseChassisY + 0.10, rearZ + 0.01);
+      targetGroup.add(pipe);
+    }
+    if (trimId === 'beetle_classic_1600i') {
+      const herbieStripe = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.02, carLen * 0.85), mats.accentMat);
+      herbieStripe.position.set(0, baseChassisY + lowerH + cabinH + 0.02, 0);
+      targetGroup.add(herbieStripe);
+    }
+  } else if (archetype === 'mini_cooper') {
+    const hexGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.56, 0.22, 0.068), mats.darkGrilleMat);
+    hexGrille.position.set(0, baseChassisY + lowerH * 0.38, frontZ - 0.008);
+    targetGroup.add(hexGrille);
+    const grilleBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.52, 0.042, 0.075), mats.accentMat);
+    grilleBar.position.set(0, baseChassisY + lowerH * 0.42, frontZ - 0.012);
+    targetGroup.add(grilleBar);
+    for (const sX of [-0.22, 0.22]) {
+      const bonnetStripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.018, carLen * 0.30), mats.accentMat);
+      bonnetStripe.position.set(sX, baseChassisY + lowerH * 0.90, -carLen * 0.31);
+      targetGroup.add(bonnetStripe);
+    }
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.80, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.02, hl.yaw, mats, 'mini_cooper');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.21, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.36), tlY, rearZ);
+      targetGroup.add(tl);
+    }
+    for (const exX of [-0.07, 0.07]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.12, 10), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(exX, baseChassisY + 0.10, rearZ + 0.01);
+      targetGroup.add(pipe);
+    }
+  } else if (archetype === 'vw_golf') {
+    const lowerGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.68, 0.16, 0.065), mats.darkGrilleMat);
+    lowerGrille.position.set(0, baseChassisY + lowerH * 0.25, frontZ + 0.004);
+    targetGroup.add(lowerGrille);
+    const upperLedStrip = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.72, 0.024, 0.072), mats.accentMat);
+    upperLedStrip.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.01);
+    targetGroup.add(upperLedStrip);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.78, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.012, hl.yaw, mats, 'vw_golf');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.09, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.31), tlY, rearZ);
+      targetGroup.add(tl);
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.12, 10), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(side * (carWidth * 0.30), baseChassisY + 0.11, rearZ + 0.01);
+      targetGroup.add(pipe);
+    }
+  } else if (archetype === 'mazda_miata') {
+    const mazdaGrin = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.56, 0.145, 0.068), mats.darkGrilleMat);
+    mazdaGrin.position.set(0, baseChassisY + lowerH * 0.28, frontZ + 0.015);
+    targetGroup.add(mazdaGrin);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.65, 0.80, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.02, hl.yaw, mats, 'mazda_miata');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.082, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.31), tlY, rearZ);
+      targetGroup.add(tl);
+    }
+    for (const exX of [0.32, 0.42]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.12, 10), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(exX, baseChassisY + 0.11, rearZ + 0.01);
+      targetGroup.add(pipe);
+    }
+  } else if (archetype === 'subaru_wrx') {
+    const hexGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.52, 0.16, 0.068), mats.darkGrilleMat);
+    hexGrille.position.set(0, baseChassisY + lowerH * 0.52, frontZ - 0.008);
+    targetGroup.add(hexGrille);
+    const boxerScoop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.072, 0.38), mats.bodyMat);
+    boxerScoop.position.set(0, baseChassisY + lowerH * 0.99, -carLen * 0.24);
+    targetGroup.add(boxerScoop);
+    const scoopMouth = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.042, 0.06), mats.darkGrilleMat);
+    scoopMouth.position.set(0, baseChassisY + lowerH * 1.01, -carLen * 0.28);
+    targetGroup.add(scoopMouth);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.78, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.012, hl.yaw, mats, 'subaru_wrx');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.095, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.31), tlY, rearZ);
+      targetGroup.add(tl);
+      for (const qOff of [-0.08, 0.08]) {
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.12, 10), mats.chromeMat);
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(side * 0.54 + qOff, baseChassisY + 0.11, rearZ + 0.01);
+        targetGroup.add(pipe);
+      }
+    }
+  } else if (archetype === 'mitsubishi_evo_ix') {
+    const intercooler = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.54, 0.19, 0.065), mats.chromeMat);
+    intercooler.position.set(0, baseChassisY + lowerH * 0.26, frontZ + 0.008);
+    targetGroup.add(intercooler);
+    const upperMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.44, 0.11, 0.068), mats.darkGrilleMat);
+    upperMouth.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.006);
+    targetGroup.add(upperMouth);
+    const hoodGrill = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.025, 0.32), mats.darkGrilleMat);
+    hoodGrill.position.set(0, baseChassisY + lowerH * 0.96, -carLen * 0.25);
+    targetGroup.add(hoodGrill);
+    // Roof vortex generator fins
+    for (let vx = -0.35; vx <= 0.36; vx += 0.14) {
+      const vg = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.036, 0.08), mats.carbonMat);
+      vg.position.set(vx, baseChassisY + lowerH + cabinH + 0.02, cabinZ + cabinLen * 0.24);
+      targetGroup.add(vg);
+    }
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.78, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.012, hl.yaw, mats, 'mitsubishi_evo_ix');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.10, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.32), tlY, rearZ);
+      targetGroup.add(tl);
+    }
+    const bigExhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.14, 12), mats.chromeMat);
+    bigExhaust.rotation.x = Math.PI / 2;
+    bigExhaust.position.set(-carWidth * 0.32, baseChassisY + 0.12, rearZ + 0.015);
+    targetGroup.add(bigExhaust);
+  } else if (archetype === 'nissan_silvia_s15') {
+    const fmic = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.52, 0.15, 0.062), mats.chromeMat);
+    fmic.position.set(0, baseChassisY + lowerH * 0.25, frontZ + 0.012);
+    targetGroup.add(fmic);
+    const upperSlot = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.42, 0.06, 0.065), mats.darkGrilleMat);
+    upperSlot.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.004);
+    targetGroup.add(upperSlot);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.65, 0.80, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.015, hl.yaw, mats, 'nissan_silvia_s15');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.095, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.32), tlY, rearZ);
+      targetGroup.add(tl);
+    }
+    const driftCan = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.14, 12), mats.chromeMat);
+    driftCan.rotation.x = Math.PI / 2;
+    driftCan.position.set(-carWidth * 0.30, baseChassisY + 0.11, rearZ + 0.015);
+    targetGroup.add(driftCan);
+  } else if (archetype === 'mazda_rx7_fd') {
+    const fdMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.58, 0.135, 0.068), mats.darkGrilleMat);
+    fdMouth.position.set(0, baseChassisY + lowerH * 0.26, frontZ + 0.016);
+    targetGroup.add(fdMouth);
+    // Iconic smoked black full-width RX-7 FD taillight bar with oval red glow strips
+    const fdBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.84, 0.13, 0.052), mats.darkGrilleMat);
+    fdBar.position.set(0, tlY - 0.02, rearZ - 0.005);
+    targetGroup.add(fdBar);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.82, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.02, hl.yaw, mats, 'mazda_rx7_fd');
+      const ovalRed = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.068, 0.06), mats.brakeMat);
+      ovalRed.position.set(side * (carWidth * 0.28), tlY - 0.02, rearZ);
+      targetGroup.add(ovalRed);
+    }
+    for (const exX of [-0.36, -0.26]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.13, 10), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(exX, baseChassisY + 0.11, rearZ + 0.012);
+      targetGroup.add(pipe);
+    }
+  } else if (archetype === 'ford_mustang_gt') {
+    const trapGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.52, 0.22, 0.07), mats.darkGrilleMat);
+    trapGrille.position.set(0, baseChassisY + lowerH * 0.48, frontZ - 0.004);
+    targetGroup.add(trapGrille);
+    const ponyBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.048, 0.08), mats.chromeMat);
+    ponyBar.position.set(0, baseChassisY + lowerH * 0.50, frontZ - 0.010);
+    targetGroup.add(ponyBar);
+    const hoodVent = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.03, 0.34), mats.carbonMat);
+    hoodVent.position.set(0, baseChassisY + lowerH * 0.96, -carLen * 0.24);
+    targetGroup.add(hoodVent);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.78, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.014, hl.yaw, mats, 'ford_mustang_gt');
+      for (const bOff of [-0.11, 0, 0.11]) {
+        const triTail = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.16, 0.058), mats.brakeMat);
+        triTail.position.set(side * (carWidth * 0.30) + bOff, tlY - 0.01, rearZ);
+        targetGroup.add(triTail);
+      }
+      for (const qOff of [-0.06, 0.06]) {
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.040, 0.13, 10), mats.chromeMat);
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(side * 0.56 + qOff, baseChassisY + 0.12, rearZ + 0.012);
+        targetGroup.add(pipe);
+      }
+    }
+  } else if (archetype === 'plymouth_barracuda') {
+    const frontChromeBumper = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.94, 0.11, 0.09), mats.chromeMat);
+    frontChromeBumper.position.set(0, baseChassisY + lowerH * 0.24, frontZ - 0.015);
+    targetGroup.add(frontChromeBumper);
+    const cudaGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.80, 0.18, 0.068), mats.darkGrilleMat);
+    cudaGrille.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.004);
+    targetGroup.add(cudaGrille);
+    // Functional Shaker Hood Scoop popping cleanly through hood
+    const shaker = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.095, 0.54), mats.carbonMat);
+    shaker.position.set(0, baseChassisY + lowerH * 1.02, -carLen * 0.22);
+    targetGroup.add(shaker);
+    const rearChromeBumper = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.94, 0.11, 0.085), mats.chromeMat);
+    rearChromeBumper.position.set(0, baseChassisY + lowerH * 0.24, rearZ + 0.01);
+    targetGroup.add(rearChromeBumper);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.66, 0.74, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y, hl.z + 0.006, hl.yaw, mats, 'plymouth_barracuda');
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.095, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.30), tlY, rearZ);
+      targetGroup.add(tl);
+      const hockey = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.12, carLen * 0.44), mats.accentMat);
+      hockey.position.set(side * (carWidth * 0.495), baseChassisY + lowerH * 0.62, 0.28);
+      targetGroup.add(hockey);
+    }
+  } else if (archetype === 'honda_nsx') {
+    const frontSplitterMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.64, 0.11, 0.065), mats.darkGrilleMat);
+    frontSplitterMouth.position.set(0, baseChassisY + lowerH * 0.24, frontZ + 0.015);
+    targetGroup.add(frontSplitterMouth);
+    const fullRearLed = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.84, 0.068, 0.055), mats.brakeMat);
+    fullRearLed.position.set(0, tlY - 0.01, rearZ);
+    targetGroup.add(fullRearLed);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.82, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.01, hl.z + 0.025, hl.yaw, mats, 'honda_nsx');
+      const sideScoop = new THREE.Mesh(new THREE.BoxGeometry(0.065, lowerH * 0.56, 0.48), mats.darkGrilleMat);
+      sideScoop.position.set(side * (carWidth * 0.468), baseChassisY + lowerH * 0.54, 0.18);
+      targetGroup.add(sideScoop);
+    }
+  } else if (archetype === 'dodge_viper') {
+    const crossHair = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.58, 0.15, 0.068), mats.darkGrilleMat);
+    crossHair.position.set(0, baseChassisY + lowerH * 0.26, frontZ + 0.014);
+    targetGroup.add(crossHair);
+    const hoodLouvers = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.025, 0.54), mats.carbonMat);
+    hoodLouvers.position.set(0, baseChassisY + lowerH * 0.94, -carLen * 0.18);
+    targetGroup.add(hoodLouvers);
+    if (trimId !== 'viper_srt') {
+      for (const sx of [-0.14, 0.14]) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.018, carLen * 0.88), mats.accentMat);
+        stripe.position.set(sx, baseChassisY + lowerH + 0.02, 0);
+        targetGroup.add(stripe);
+      }
+    }
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.82, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.01, hl.z + 0.026, hl.yaw, mats, 'dodge_viper');
+      // Signature Viper side-sill exhaust tips under doors!
+      const sidePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.14, 10), mats.chromeMat);
+      sidePipe.rotation.z = Math.PI / 2;
+      sidePipe.position.set(side * (carWidth * 0.475), baseChassisY + 0.11, 0.36);
+      targetGroup.add(sidePipe);
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.075, 0.055), mats.brakeMat);
+      tl.position.set(side * (carWidth * 0.30), tlY, rearZ);
+      targetGroup.add(tl);
+    }
+  } else if (archetype === 'mclaren_p1') {
+    const darkSmile = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.72, 0.135, 0.075), mats.darkGrilleMat);
+    darkSmile.position.set(0, baseChassisY + lowerH * 0.24, frontZ + 0.024);
+    targetGroup.add(darkSmile);
+    const roofSnorkel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.10, 0.56), mats.carbonMat);
+    roofSnorkel.position.set(0, baseChassisY + lowerH + cabinH + 0.03, cabinZ + 0.18);
+    targetGroup.add(roofSnorkel);
+    // Central Icon Heatshield Exhaust + Thin Rear Whip LED Tailblades
+    const centerHex = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.095, 0.13, 6), mats.chromeMat);
+    centerHex.rotation.x = Math.PI / 2;
+    centerHex.position.set(0, baseChassisY + lowerH * 0.58, rearZ + 0.015);
+    targetGroup.add(centerHex);
+    const rearMesh = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.78, lowerH * 0.42, 0.05), mats.darkGrilleMat);
+    rearMesh.position.set(0, tlY - 0.04, rearZ - 0.01);
+    targetGroup.add(rearMesh);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.88, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.015, hl.z + 0.04, hl.yaw, mats, 'mclaren_p1');
+      const doorSwoop = new THREE.Mesh(new THREE.BoxGeometry(0.06, lowerH * 0.58, 0.68), mats.carbonMat);
+      doorSwoop.position.set(side * (carWidth * 0.462), baseChassisY + lowerH * 0.50, 0.18);
+      targetGroup.add(doorSwoop);
+      const whipTail = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.024, 0.06), mats.brakeMat);
+      whipTail.position.set(side * (carWidth * 0.30), tlY, rearZ + 0.004);
+      targetGroup.add(whipTail);
+    }
+  } else if (archetype === 'ferrari_laferrari') {
+    const f1Pylon = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.10), mats.bodyMat);
+    f1Pylon.position.set(0, baseChassisY + lowerH * 0.28, frontZ - 0.01);
+    targetGroup.add(f1Pylon);
+    const frontMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.74, 0.13, 0.072), mats.darkGrilleMat);
+    frontMouth.position.set(0, baseChassisY + lowerH * 0.24, frontZ + 0.022);
+    targetGroup.add(frontMouth);
+    const engineGlass = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.04, 0.82), mats.glassMat);
+    engineGlass.rotation.x = 0.08;
+    engineGlass.position.set(0, baseChassisY + lowerH * 0.99, carLen * 0.20);
+    targetGroup.add(engineGlass);
+    const redManifold = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.46), getSharedManifoldMat());
+    redManifold.position.set(0, baseChassisY + lowerH * 0.94, carLen * 0.20);
+    targetGroup.add(redManifold);
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.88, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.015, hl.z + 0.04, hl.yaw, mats, 'ferrari_laferrari');
+      const sidePocket = new THREE.Mesh(new THREE.BoxGeometry(0.07, lowerH * 0.56, 0.58), mats.darkGrilleMat);
+      sidePocket.position.set(side * (carWidth * 0.468), baseChassisY + lowerH * 0.52, 0.20);
+      targetGroup.add(sidePocket);
+      const roundTl = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.018, 8, 18), mats.brakeMat);
+      roundTl.position.set(side * (carWidth * 0.34), tlY, rearZ + 0.004);
+      targetGroup.add(roundTl);
+      for (const exOff of [-0.07, 0.07]) {
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.13, 10), mats.chromeMat);
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(side * 0.48 + exOff, baseChassisY + 0.14, rearZ + 0.012);
+        targetGroup.add(pipe);
+      }
+    }
+    if (trimId === 'ferrari_fxxk_evo') {
+      const sharkFin = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.20, 0.82), mats.bodyMat);
+      sharkFin.position.set(0, baseChassisY + lowerH + 0.14, carLen * 0.26);
+      targetGroup.add(sharkFin);
+    }
+  } else if (archetype === 'pagani_huayra') {
+    const smilingMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.66, 0.13, 0.072), mats.darkGrilleMat);
+    smilingMouth.position.set(0, baseChassisY + lowerH * 0.24, frontZ + 0.022);
+    targetGroup.add(smilingMouth);
+    // Iconic Pagani quad central titanium pipes in carbon surround
+    const quadBacking = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 16), mats.carbonMat);
+    quadBacking.rotation.x = Math.PI / 2;
+    quadBacking.position.set(0, baseChassisY + lowerH * 0.60, rearZ + 0.008);
+    targetGroup.add(quadBacking);
+    for (const [exX, exY] of [
+      [-0.07, 0.065],
+      [0.07, 0.065],
+      [-0.07, -0.065],
+      [0.07, -0.065],
+    ]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.14, 12), mats.chromeMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(exX, baseChassisY + lowerH * 0.60 + exY, rearZ + 0.022);
+      targetGroup.add(pipe);
+    }
+    for (const side of [-1, 1]) {
+      const hl = evalFasciaAnchor(key, dim, side, 0.64, 0.86, 'front');
+      addSignatureHeadlightCluster(targetGroup, side, hl.x, hl.y + 0.01, hl.z + 0.038, hl.yaw, mats, 'pagani_huayra');
+      // Active aero flaps on nose and rear deck
+      const fFlap = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.022, 0.20), mats.carbonMat);
+      fFlap.rotation.x = -0.10;
+      fFlap.position.set(side * (carWidth * 0.26), baseChassisY + lowerH * 0.68, -carLen * 0.34);
+      targetGroup.add(fFlap);
+      for (let tRow = 0; tRow < 3; tRow++) {
+        const jewelTl = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.055, 10), mats.brakeMat);
+        jewelTl.rotation.x = Math.PI / 2;
+        jewelTl.position.set(side * (carWidth * 0.34 + tRow * 0.025), tlY - tRow * 0.05, rearZ);
+        targetGroup.add(jewelTl);
+      }
+    }
   } else {
     const frontMouth = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.60, 0.11, 0.065), mats.darkGrilleMat);
     frontMouth.position.set(0, baseChassisY + lowerH * 0.22, frontZ + 0.018);
@@ -3031,11 +4660,20 @@ export function buildSculptedStreetCarBody(
     }
   }
 
-  // Dedicated 3D Styling for Pickup Trucks & Off-Road / Sport SUVs
+  // Dedicated 3D Styling for All 9 Distinct Pickup Trucks & Off-Road / Sport SUVs
   if (archetype === 'pickup_crew') {
+    const isMaverick = trimId.includes('maverick');
+    const isGladiator = trimId.includes('gladiator');
+    const isTacoma = trimId.includes('tacoma');
+    const isRanger = trimId.includes('ranger_raptor');
+    const isSilverado = trimId.includes('silverado');
+    const isTrx = trimId.includes('trx') || trimId.includes('mammoth');
+    const isRivian = trimId.includes('r1t');
+    const isHummer = trimId.includes('hummer');
+
     // Open Cargo Bed Liner Floor + Side Bed Rails + Tailgate Seam
     const bedStartZ = cabinZ + cabinLen * 0.52;
-    const bedLen = Math.max(1.15, rearZ - bedStartZ - 0.14);
+    const bedLen = Math.max(1.05, rearZ - bedStartZ - 0.14);
     const bedCenterZ = bedStartZ + bedLen * 0.5;
     const bedY = baseChassisY + lowerH * 0.90;
 
@@ -3046,54 +4684,253 @@ export function buildSculptedStreetCarBody(
     bedFloor.position.set(0, bedY + 0.015, bedCenterZ);
     targetGroup.add(bedFloor);
 
-    // Bedliner floor ribs
     for (const rx of [-0.42, -0.21, 0, 0.21, 0.42]) {
       const rib = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.035, bedLen * 0.88), mats.carbonMat);
       rib.position.set(rx, bedY + 0.04, bedCenterZ);
       targetGroup.add(rib);
     }
 
-    // Raised bed side coamings & sport bar / tonneau detail
+    const hlDesign: HeadlightDesignId = isGladiator
+      ? 'pickup_jeep'
+      : isRivian
+      ? 'pickup_rivian'
+      : isHummer
+      ? 'pickup_hummer'
+      : isSilverado
+      ? 'pickup_chevy'
+      : isTrx
+      ? 'pickup_ram'
+      : isTacoma
+      ? 'pickup_tacoma'
+      : 'pickup_truck';
+
     for (const side of [-1, 1]) {
       const sideRail = new THREE.Mesh(
         new THREE.BoxGeometry(0.08, 0.09, bedLen + 0.06),
-        mats.darkGrilleMat
+        isGladiator || isHummer ? mats.bodyMat : mats.darkGrilleMat
       );
       sideRail.position.set(side * (carWidth * 0.40), bedY + 0.05, bedCenterZ);
       targetGroup.add(sideRail);
 
-      const hl = evalFasciaAnchor(key, dim, side, 0.72, 0.74, 'front');
+      const hl = evalFasciaAnchor(key, dim, side, isGladiator ? 0.56 : 0.72, isMaverick ? 0.70 : 0.74, 'front');
       addSignatureHeadlightCluster(
         targetGroup,
         side,
         hl.x,
         hl.y,
-        hl.z + 0.01,
+        hl.z + 0.012,
         hl.yaw,
         mats,
-        'pickup_truck'
+        hlDesign
       );
 
-      // Vertical Pickup Taillight Stacks
-      const rearStack = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.34, 0.06), mats.brakeMat);
-      rearStack.position.set(side * (carWidth * 0.42), baseChassisY + lowerH * 0.66, rearZ);
-      targetGroup.add(rearStack);
+      if (!isRivian) {
+        // Vertical / Square / Claw Taillights tailored to each truck
+        const tlHeight = isGladiator ? 0.22 : isHummer ? 0.42 : isMaverick ? 0.26 : 0.34;
+        const tlWidth = isGladiator ? 0.14 : isHummer ? 0.13 : 0.11;
+        const rearStack = new THREE.Mesh(new THREE.BoxGeometry(tlWidth, tlHeight, 0.065), mats.brakeMat);
+        rearStack.position.set(side * (carWidth * 0.42), baseChassisY + lowerH * 0.66, rearZ);
+        targetGroup.add(rearStack);
+      }
+
+      // Dual exhaust tips on gas V6/V8 performance pickups (never on Rivian / Hummer EVs!)
+      if (!isRivian && !isHummer) {
+        const pipeRad = isTrx || isSilverado || trimId.includes('raptor_r') ? 0.052 : 0.040;
+        const exPipe = new THREE.Mesh(new THREE.CylinderGeometry(pipeRad, pipeRad, 0.14, 10), mats.chromeMat);
+        exPipe.rotation.x = Math.PI / 2;
+        exPipe.position.set(side * (carWidth * 0.31), baseChassisY + 0.11, rearZ + 0.012);
+        targetGroup.add(exPipe);
+      }
     }
 
-    // Aggressive Pickup Grille + 3 Amber Raptor Marker Lamps
-    const truckGrille = new THREE.Mesh(
-      new THREE.BoxGeometry(carWidth * 0.62, lowerH * 0.38, 0.07),
-      mats.darkGrilleMat
-    );
-    truckGrille.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.005);
-    targetGroup.add(truckGrille);
-    for (const mx of [-0.16, 0, 0.16]) {
-      const marker = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.032, 0.08), mats.amberMat);
-      marker.position.set(mx, baseChassisY + lowerH * 0.78, frontZ - 0.012);
-      targetGroup.add(marker);
+    // === BRAND-SPECIFIC FRONT GRILLES, HOODS, AND TRUCK HARDWARE ===
+    if (isGladiator) {
+      // Iconic Jeep 7-Slot Vertical Grille + Black Bumper + Hood Latches + Mojave Hood Scoop
+      const jeepSurround = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.48, lowerH * 0.42, 0.055), mats.bodyMat);
+      jeepSurround.position.set(0, baseChassisY + lowerH * 0.60, frontZ - 0.002);
+      targetGroup.add(jeepSurround);
+      for (let sIdx = -3; sIdx <= 3; sIdx++) {
+        const slot = new THREE.Mesh(new THREE.BoxGeometry(0.052, lowerH * 0.32, 0.072), mats.darkGrilleMat);
+        slot.position.set(sIdx * 0.105, baseChassisY + lowerH * 0.60, frontZ - 0.010);
+        targetGroup.add(slot);
+      }
+      const mojaveScoop = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.075, 0.58), mats.bodyMat);
+      mojaveScoop.position.set(0, baseChassisY + lowerH * 0.99, -carLen * 0.25);
+      targetGroup.add(mojaveScoop);
+      for (const side of [-1, 1]) {
+        const latch = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.09), mats.darkGrilleMat);
+        latch.position.set(side * (carWidth * 0.36), baseChassisY + lowerH * 0.88, -carLen * 0.41);
+        targetGroup.add(latch);
+        const towHook = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.10), mats.accentMat);
+        towHook.position.set(side * 0.34, baseChassisY + lowerH * 0.30, frontZ - 0.035);
+        targetGroup.add(towHook);
+      }
+    } else if (isRivian) {
+      // Smooth EV Frunk (NO open grille!), Iconic Full-Width Horizontal LED Bar Front & Rear + Gear Tunnel Seam
+      const frontLedBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.84, 0.052, 0.05), mats.headMat);
+      frontLedBar.position.set(0, baseChassisY + lowerH * 0.68, frontZ - 0.012);
+      targetGroup.add(frontLedBar);
+      const lowerEvBumper = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.78, 0.12, 0.07), mats.darkGrilleMat);
+      lowerEvBumper.position.set(0, baseChassisY + lowerH * 0.24, frontZ - 0.008);
+      targetGroup.add(lowerEvBumper);
+      const rearLedBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.84, 0.062, 0.055), mats.brakeMat);
+      rearLedBar.position.set(0, baseChassisY + lowerH * 0.74, rearZ + 0.004);
+      targetGroup.add(rearLedBar);
+      for (const side of [-1, 1]) {
+        const towHook = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.05, 0.10), mats.darkGrilleMat);
+        towHook.position.set(side * 0.38, baseChassisY + lowerH * 0.25, frontZ - 0.03);
+        targetGroup.add(towHook);
+        // Gear Tunnel door outline behind rear cab door
+        const tunnelTrim = new THREE.Mesh(new THREE.BoxGeometry(0.03, lowerH * 0.45, 0.34), mats.carbonMat);
+        tunnelTrim.position.set(side * (carWidth * 0.48), baseChassisY + lowerH * 0.48, bedStartZ + 0.16);
+        targetGroup.add(tunnelTrim);
+      }
+    } else if (isHummer) {
+      // GMC Hummer EV: 6-Segment Illuminated White Grille Lightbar + Modular Dark Infinity Roof T-Tops
+      const hummerHousing = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.86, 0.145, 0.075), mats.darkGrilleMat);
+      hummerHousing.position.set(0, baseChassisY + lowerH * 0.68, frontZ - 0.008);
+      targetGroup.add(hummerHousing);
+      for (let g = 0; g < 6; g++) {
+        const gx = -carWidth * 0.30 + g * (carWidth * 0.12);
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.095, 0.088, 0.085), mats.headMat);
+        seg.position.set(gx, baseChassisY + lowerH * 0.68, frontZ - 0.015);
+        targetGroup.add(seg);
+      }
+      // Signature 4-panel dark transparent Infinity Sky Roof Panels
+      for (const rx of [-0.36, 0.36]) {
+        const skyPanel = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.03, cabinLen * 0.62), mats.glassMat);
+        skyPanel.position.set(rx, baseChassisY + lowerH + cabinH + 0.012, cabinZ + 0.04);
+        targetGroup.add(skyPanel);
+      }
+      const rearBridge = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.72, 0.06, 0.055), mats.chromeMat);
+      rearBridge.position.set(0, baseChassisY + lowerH * 0.76, rearZ + 0.004);
+      targetGroup.add(rearBridge);
+    } else if (isTrx) {
+      // RAM 1500 TRX: Sleek forward-swept Ram Grille + Split Crosshair & R-A-M Emblem + Giant Cowl Scoop with Amber Hood Markers + Mopar RamBar Sport Rack
+      const ramGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.56, lowerH * 0.34, 0.075), mats.darkGrilleMat);
+      ramGrille.position.set(0, baseChassisY + lowerH * 0.54, frontZ + 0.015);
+      targetGroup.add(ramGrille);
+      const ramCross = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.54, 0.058, 0.085), mats.carbonMat);
+      ramCross.position.set(0, baseChassisY + lowerH * 0.54, frontZ + 0.006);
+      targetGroup.add(ramCross);
+      const ramBadge = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.044, 0.095), mats.chromeMat);
+      ramBadge.position.set(0, baseChassisY + lowerH * 0.54, frontZ - 0.004);
+      targetGroup.add(ramBadge);
+      // Giant high-cowl RAM TRX Hood Performance Intake Scoop with 3 amber lights embedded on scoop brow!
+      const trxHoodScoop = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.115, 0.86), mats.carbonMat);
+      trxHoodScoop.position.set(0, baseChassisY + lowerH * 0.99, -carLen * 0.24);
+      targetGroup.add(trxHoodScoop);
+      for (const mx of [-0.18, 0, 0.18]) {
+        const hoodMarker = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.036, 0.05), mats.amberMat);
+        hoodMarker.position.set(mx, baseChassisY + lowerH * 1.03, -carLen * 0.32);
+        targetGroup.add(hoodMarker);
+      }
+      // Signature Mopar RamBar Sport Rack arching over the bed + Black TRX Tailgate Appliqué!
+      const ramBarTop = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.78, 0.085, 0.14), mats.carbonMat);
+      ramBarTop.position.set(0, bedY + 0.54, bedStartZ + 0.14);
+      targetGroup.add(ramBarTop);
+      for (const side of [-1, 1]) {
+        const ramLeg = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.52, 0.14), mats.carbonMat);
+        ramLeg.position.set(side * (carWidth * 0.36), bedY + 0.28, bedStartZ + 0.14);
+        targetGroup.add(ramLeg);
+        const steelHook = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.055, 0.12), mats.rotorMat);
+        steelHook.position.set(side * 0.38, baseChassisY + lowerH * 0.22, frontZ - 0.02);
+        targetGroup.add(steelHook);
+      }
+      const ramTailgatePanel = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.72, lowerH * 0.28, 0.05), mats.carbonMat);
+      ramTailgatePanel.position.set(0, baseChassisY + lowerH * 0.66, rearZ + 0.004);
+      targetGroup.add(ramTailgatePanel);
+    } else if (isSilverado) {
+      // Chevy Silverado ZR2 Bison: Split Dual-Tier Grille + Center Crossbar + Red AEV Tow Hooks + Power-Dome Hood
+      const chevyGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.64, lowerH * 0.42, 0.07), mats.darkGrilleMat);
+      chevyGrille.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.005);
+      targetGroup.add(chevyGrille);
+      const chevyBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.64, 0.068, 0.082), mats.bodyMat);
+      chevyBar.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.012);
+      targetGroup.add(chevyBar);
+      const bowtie = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 0.09), mats.accentMat);
+      bowtie.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.015);
+      targetGroup.add(bowtie);
+      const blackDome = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.068, 0.74), mats.carbonMat);
+      blackDome.position.set(0, baseChassisY + lowerH * 0.99, -carLen * 0.25);
+      targetGroup.add(blackDome);
+      for (const side of [-1, 1]) {
+        const redHook = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.052, 0.11), mats.brakeMat);
+        redHook.position.set(side * 0.36, baseChassisY + lowerH * 0.22, frontZ - 0.032);
+        targetGroup.add(redHook);
+      }
+    } else if (isTacoma) {
+      // Toyota Tacoma TRD Pro: Hexagonal Grille + Side A-Pillar Air Snorkel + Sport Chase Bar
+      const tacoGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.54, lowerH * 0.34, 0.07), mats.darkGrilleMat);
+      tacoGrille.position.set(0, baseChassisY + lowerH * 0.60, frontZ - 0.005);
+      targetGroup.add(tacoGrille);
+      const tacoBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.42, 0.052, 0.082), mats.rotorMat);
+      tacoBar.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.012);
+      targetGroup.add(tacoBar);
+      const trdSkid = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.46, 0.08, 0.14), mats.rotorMat);
+      trdSkid.position.set(0, baseChassisY + lowerH * 0.18, frontZ - 0.015);
+      targetGroup.add(trdSkid);
+      // Passenger-side TRD A-pillar Snorkel
+      const snorkelPipe = new THREE.Mesh(new THREE.BoxGeometry(0.075, cabinH * 0.92, 0.11), mats.darkGrilleMat);
+      snorkelPipe.position.set(carWidth * 0.445, baseChassisY + lowerH + cabinH * 0.42, cabinZ - cabinLen * 0.32);
+      targetGroup.add(snorkelPipe);
+      if (trimId.includes('trd_pro')) {
+        const chaseBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.72, 0.24, 0.12), mats.carbonMat);
+        chaseBar.position.set(0, bedY + 0.14, bedStartZ + 0.12);
+        targetGroup.add(chaseBar);
+      }
+    } else if (isMaverick) {
+      // Ford Maverick Tremor: Compact grille + Signature Tremor Orange Crossbar & Orange Front Tow Hooks
+      const mavGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.58, lowerH * 0.32, 0.07), mats.darkGrilleMat);
+      mavGrille.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.005);
+      targetGroup.add(mavGrille);
+      const tremorBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.50, 0.042, 0.082), mats.amberMat);
+      tremorBar.position.set(0, baseChassisY + lowerH * 0.58, frontZ - 0.012);
+      targetGroup.add(tremorBar);
+      for (const side of [-1, 1]) {
+        const orangeHook = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.045, 0.09), mats.amberMat);
+        orangeHook.position.set(side * 0.32, baseChassisY + lowerH * 0.22, frontZ - 0.028);
+        targetGroup.add(orangeHook);
+      }
+    } else {
+      // Ford F-150 Raptor / Raptor R / Ranger Raptor: Tall Square Bluff-Face F-O-R-D Grille + Top Grille Markers + Orange R-Badge + Twin V Hood Heat Extractors
+      const fordGrille = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.68, lowerH * 0.45, 0.075), mats.darkGrilleMat);
+      fordGrille.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.008);
+      targetGroup.add(fordGrille);
+      const fordBar = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.50, 0.074, 0.088), mats.carbonMat);
+      fordBar.position.set(0, baseChassisY + lowerH * 0.62, frontZ - 0.016);
+      targetGroup.add(fordBar);
+      if (trimId === 'raptor_r_v8') {
+        const rBadge = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.072, 0.095), mats.amberMat);
+        rBadge.position.set(carWidth * 0.22, baseChassisY + lowerH * 0.62, frontZ - 0.020);
+        targetGroup.add(rBadge);
+      }
+      for (const mx of [-0.18, 0, 0.18]) {
+        const marker = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.032, 0.085), mats.amberMat);
+        marker.position.set(mx, baseChassisY + lowerH * 0.83, frontZ - 0.015);
+        targetGroup.add(marker);
+      }
+      // Twin-louvers V-shaped Raptor Hood Heat Extractors (contrasting Code Orange trim on Raptor R!)
+      for (const vx of [-0.26, 0.26]) {
+        const hoodVent = new THREE.Mesh(
+          new THREE.BoxGeometry(isRanger ? 0.20 : 0.28, 0.032, 0.42),
+          trimId === 'raptor_r_v8' ? mats.accentMat : mats.carbonMat
+        );
+        hoodVent.position.set(vx, baseChassisY + lowerH * 0.99, -carLen * 0.25);
+        targetGroup.add(hoodVent);
+      }
+      const fordTailgateApplique = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.72, 0.18, 0.05), mats.carbonMat);
+      fordTailgateApplique.position.set(0, baseChassisY + lowerH * 0.68, rearZ + 0.004);
+      targetGroup.add(fordTailgateApplique);
     }
-    // Roof Baja LED Lightbar on extreme offroad trims
-    if (trimId.includes('raptor') || trimId.includes('trx') || trimId.includes('hummer')) {
+
+    // Roof Baja LED Lightbar ONLY on top desert trophy-truck trims (F-150 Raptor R, Ranger VelociRaptor, Hummer 3X, TRX Mammoth)
+    if (
+      trimId === 'raptor_r_v8' ||
+      trimId === 'ranger_raptor_hennessey' ||
+      trimId === 'trx_mammoth_1000' ||
+      trimId === 'hummer_ev_3x_extract'
+    ) {
       const roofLightHousing = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.56, 0.06, 0.10), mats.darkGrilleMat);
       roofLightHousing.position.set(0, baseChassisY + lowerH + cabinH + 0.03, cabinZ - cabinLen * 0.24);
       targetGroup.add(roofLightHousing);
@@ -3161,9 +4998,27 @@ export function buildSculptedStreetCarBody(
   }
 
   // ============================================================================
+  // MECHANIC SHOP 3D BODY, AERO, ROLL CAGE, EXHAUST & UNDERGLOW MODS
+  // ============================================================================
+  const modParts = modConfig?.parts;
+  const modApp = modConfig?.appearance;
+  const modTune = modConfig?.tuning;
+
+  const effectiveAeroStyle =
+    modParts?.rearAero === 'remove_wing'
+      ? 'stock'
+      : modParts?.rearAero === 'forza_gt_wing'
+      ? 'widebody_gt'
+      : modParts?.rearAero === 'street_wing'
+      ? 'gt_wing'
+      : modParts?.rearAero === 'ducktail_lip'
+      ? 'ducktail_custom'
+      : aeroStyle;
+
+  // ============================================================================
   // CAMBERED AIRFOIL GT WINGS / ABSOLUT DORSAL FINS / TRUNK LIP SPOILERS
   // ============================================================================
-  if (aeroStyle === 'absolut_fins') {
+  if (effectiveAeroStyle === 'absolut_fins') {
     for (const side of [-1, 1]) {
       const fin = new THREE.Mesh(
         new THREE.BoxGeometry(0.036, 0.29, 0.88),
@@ -3172,18 +5027,22 @@ export function buildSculptedStreetCarBody(
       fin.position.set(side * 0.30, baseChassisY + lowerH + 0.14, carLen * 0.33);
       targetGroup.add(fin);
     }
-  } else if (aeroStyle === 'gt_wing' || aeroStyle === 'widebody_gt') {
-    const wingHeight = aeroStyle === 'widebody_gt' ? 0.33 : 0.23;
-    const wingWidth = aeroStyle === 'widebody_gt' ? carWidth * 0.94 : carWidth * 0.86;
-    const wingMat = trimId === 'jesko_attack' || trimId === 'agera_rs_gryphon' ? mats.accentMat : mats.carbonMat;
-    const isTopMountJesko = archetype === 'koenigsegg_jesko' || archetype === 'koenigsegg_agera_rs';
+  } else if (effectiveAeroStyle === 'gt_wing' || effectiveAeroStyle === 'widebody_gt') {
+    const isForzaGt = modParts?.rearAero === 'forza_gt_wing';
+    const wingHeight = isForzaGt ? 0.37 : effectiveAeroStyle === 'widebody_gt' ? 0.33 : 0.23;
+    const wingWidth = isForzaGt ? carWidth * 0.98 : effectiveAeroStyle === 'widebody_gt' ? carWidth * 0.94 : carWidth * 0.86;
+    const wingMat =
+      !isForzaGt && (trimId === 'jesko_attack' || trimId === 'agera_rs_gryphon')
+        ? mats.accentMat
+        : mats.carbonMat;
+    const isTopMountJesko = !isForzaGt && (archetype === 'koenigsegg_jesko' || archetype === 'koenigsegg_agera_rs');
 
     for (const side of [-1, 1]) {
       const strut = new THREE.Mesh(
-        new THREE.BoxGeometry(0.042, wingHeight + (isTopMountJesko ? 0.06 : 0), 0.15),
+        new THREE.BoxGeometry(0.042, wingHeight + (isTopMountJesko ? 0.06 : 0), 0.16),
         mats.carbonMat
       );
-      strut.rotation.x = isTopMountJesko ? -0.35 : 0;
+      strut.rotation.x = isTopMountJesko ? -0.35 : isForzaGt ? -0.18 : 0;
       strut.position.set(
         side * (carWidth * (isTopMountJesko ? 0.14 : 0.26)),
         baseChassisY + lowerH + wingHeight * 0.5,
@@ -3191,22 +5050,36 @@ export function buildSculptedStreetCarBody(
       );
       targetGroup.add(strut);
 
-      const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.17, 0.32), wingMat);
+      const endplate = new THREE.Mesh(
+        new THREE.BoxGeometry(0.028, isForzaGt ? 0.21 : 0.17, isForzaGt ? 0.38 : 0.32),
+        isForzaGt ? mats.accentMat : wingMat
+      );
       endplate.position.set(side * (wingWidth * 0.5), baseChassisY + lowerH + wingHeight, carLen * 0.42);
       targetGroup.add(endplate);
     }
 
-    const wingBlade = new THREE.Mesh(buildAirfoilWingGeometry(wingWidth, 0.28, 0.042), wingMat);
+    const wingBlade = new THREE.Mesh(
+      buildAirfoilWingGeometry(wingWidth, isForzaGt ? 0.32 : 0.28, 0.044),
+      wingMat
+    );
     wingBlade.position.set(0, baseChassisY + lowerH + wingHeight, carLen * 0.42);
     targetGroup.add(wingBlade);
-  } else if (aeroStyle === 'sport_spoiler' && !isTruckOrSuv) {
+  } else if (effectiveAeroStyle === 'ducktail_custom') {
+    const ducktail = new THREE.Mesh(
+      buildAirfoilWingGeometry(carWidth * 0.84, 0.20, 0.055),
+      mats.carbonMat
+    );
+    ducktail.rotation.x = -0.32;
+    ducktail.position.set(0, baseChassisY + lowerH + 0.055, carLen * 0.435);
+    targetGroup.add(ducktail);
+  } else if (effectiveAeroStyle === 'sport_spoiler' && !isTruckOrSuv) {
     const lipSpoiler = new THREE.Mesh(
       buildAirfoilWingGeometry(carWidth * 0.80, 0.15, 0.04),
       mats.carbonMat
     );
     lipSpoiler.position.set(0, baseChassisY + lowerH + 0.02, carLen * 0.44);
     targetGroup.add(lipSpoiler);
-  } else if (aeroStyle === 'sport_spoiler' && archetype === 'suv_sport') {
+  } else if (effectiveAeroStyle === 'sport_spoiler' && archetype === 'suv_sport') {
     const suvRoofWing = new THREE.Mesh(
       buildAirfoilWingGeometry(carWidth * 0.76, 0.18, 0.045),
       mats.carbonMat
@@ -3215,34 +5088,220 @@ export function buildSculptedStreetCarBody(
     targetGroup.add(suvRoofWing);
   }
 
+  // Front Splitter & Forza Dive-Plane Canards
+  if (modParts?.frontAero === 'street_lip' || modParts?.frontAero === 'forza_race_splitter') {
+    const isRaceFront = modParts.frontAero === 'forza_race_splitter';
+    const customSplitter = new THREE.Mesh(
+      buildContouredSplitterGeometry(key, dim),
+      mats.carbonMat
+    );
+    customSplitter.scale.set(isRaceFront ? 1.07 : 1.02, 1.0, isRaceFront ? 1.45 : 1.15);
+    customSplitter.position.set(0, baseChassisY + 0.012, -carLen * 0.505);
+    targetGroup.add(customSplitter);
+
+    if (isRaceFront) {
+      for (const side of [-1, 1]) {
+        const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.18, 6), mats.chromeMat);
+        rod.rotation.x = -0.22;
+        rod.position.set(side * (carWidth * 0.22), baseChassisY + 0.09, -carLen * 0.495);
+        targetGroup.add(rod);
+
+        const canard = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.22), mats.carbonMat);
+        canard.rotation.z = side * 0.18;
+        canard.rotation.y = side * 0.22;
+        canard.position.set(side * (carWidth * 0.46), baseChassisY + 0.18, -carLen * 0.45);
+        targetGroup.add(canard);
+      }
+    }
+  }
+
+  // Widebody Kit / Riveted Over-Fender Flares
+  if (modParts?.bodyKit === 'fender_flares' || modParts?.bodyKit === 'widebody_kit') {
+    const isFullWide = modParts.bodyKit === 'widebody_kit';
+    const flareMat = isFullWide ? mats.bodyMat : mats.darkGrilleMat;
+    const flareOut = isFullWide ? 0.085 : 0.055;
+    const flareThick = isFullWide ? 0.11 : 0.075;
+    for (const axleZ of [dim.frontAxleZ, dim.rearAxleZ]) {
+      for (const side of [-1, 1]) {
+        const archOver = new THREE.Mesh(
+          new THREE.TorusGeometry(wheelRadius * 1.18, flareThick * 0.72, 8, 16, Math.PI),
+          flareMat
+        );
+        archOver.rotation.y = Math.PI / 2;
+        archOver.position.set(
+          side * (carWidth * 0.48 + flareOut * 0.45),
+          wheelRadius + (isTruckOrSuv ? 0.05 : 0.01),
+          axleZ
+        );
+        targetGroup.add(archOver);
+      }
+    }
+    if (isFullWide) {
+      for (const side of [-1, 1]) {
+        const wideSkirt = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 0.052, carLen * 0.40),
+          mats.carbonMat
+        );
+        wideSkirt.position.set(side * (carWidth * 0.50), baseChassisY + 0.022, 0.0);
+        targetGroup.add(wideSkirt);
+      }
+    }
+  }
+
+  // FIA Welded Roll Cage (visible through front/side/rear glass)
+  if (modParts?.chassis === 'race_rollcage_chassis') {
+    const cageMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      metalness: 0.55,
+      roughness: 0.25,
+    });
+    const hoopY = baseChassisY + lowerH * 0.88 + cabinH * 0.46;
+    const hoopW = carWidth * dim.cabinWidthRatio * 0.74;
+    const hoopH = Math.max(0.28, cabinH * 0.78);
+    const hoopZ = cabinZ + cabinLen * 0.14;
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, hoopH, 8), cageMat);
+      post.position.set(side * (hoopW * 0.5), hoopY, hoopZ);
+      targetGroup.add(post);
+
+      const diag = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, hoopH * 1.18, 8), cageMat);
+      diag.rotation.z = side * 0.52;
+      diag.position.set(0, hoopY, hoopZ + 0.04);
+      targetGroup.add(diag);
+    }
+    const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, hoopW, 8), cageMat);
+    topBar.rotation.z = Math.PI / 2;
+    topBar.position.set(0, hoopY + hoopH * 0.48, hoopZ);
+    targetGroup.add(topBar);
+  }
+
+  // Aftermarket Exhaust Tips (Titanium Burnt / Carbon / Larger Sport Tips)
+  if ((modParts?.exhaust && modParts.exhaust !== 'stock') || (modApp?.exhaustTip && modApp.exhaustTip !== 'stock')) {
+    const tipColor =
+      modApp?.exhaustTip === 'titanium_burnt'
+        ? 0x60a5fa
+        : modApp?.exhaustTip === 'black_carbon'
+        ? 0x18181b
+        : 0xf1f5f9;
+    const tipMat = new THREE.MeshStandardMaterial({
+      color: tipColor,
+      metalness: modApp?.exhaustTip === 'black_carbon' ? 0.35 : 0.94,
+      roughness: modApp?.exhaustTip === 'black_carbon' ? 0.45 : 0.12,
+      emissive: modApp?.exhaustTip === 'titanium_burnt' ? new THREE.Color(0x7c3aed) : new THREE.Color(0x000000),
+      emissiveIntensity: modApp?.exhaustTip === 'titanium_burnt' ? 0.35 : 0,
+    });
+    const tipRadius = modParts?.exhaust === 'race_straight_pipe' ? 0.055 : 0.046;
+    for (const side of [-1, 1]) {
+      for (const pairOff of [-0.065, 0.065]) {
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(tipRadius, tipRadius * 0.92, 0.18, 12), tipMat);
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(side * (carWidth * 0.28) + pairOff, baseChassisY + 0.085, rearZ + 0.035);
+        targetGroup.add(pipe);
+      }
+    }
+  }
+
+  // Neon Underglow Kit
+  if (modApp?.underglowHex) {
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(modApp.underglowHex),
+      transparent: true,
+      opacity: 0.92,
+    });
+    for (const side of [-1, 1]) {
+      const sideStrip = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.025, carLen * 0.56), glowMat);
+      sideStrip.position.set(side * (carWidth * 0.43), baseChassisY + 0.015, 0);
+      targetGroup.add(sideStrip);
+    }
+    const frontStrip = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.68, 0.022, 0.035), glowMat);
+    frontStrip.position.set(0, baseChassisY + 0.015, -carLen * 0.46);
+    targetGroup.add(frontStrip);
+    const rearStrip = new THREE.Mesh(new THREE.BoxGeometry(carWidth * 0.68, 0.022, 0.035), glowMat);
+    rearStrip.position.set(0, baseChassisY + 0.015, carLen * 0.46);
+    targetGroup.add(rearStrip);
+  }
+
+  // Group all body meshes cleanly so suspension ride height raises/lowers chassis relative to grounded wheels
+  let rideDeltaInches = modTune?.rideHeightOffsetIn ?? 0;
+  if (modParts?.suspension === 'lowering_springs') rideDeltaInches -= 1.3;
+  else if (modParts?.suspension === 'race_coilovers') rideDeltaInches -= 1.8;
+  else if (modParts?.suspension === 'baja_offroad_lift') rideDeltaInches += 3.2;
+  const rideDeltaMeters = THREE.MathUtils.clamp(rideDeltaInches * 0.0254, -0.085, 0.125);
+
+  const chassisGroup = new THREE.Group();
+  chassisGroup.name = 'street_chassis_body';
+  while (targetGroup.children.length > 0) {
+    chassisGroup.add(targetGroup.children[0]);
+  }
+  chassisGroup.position.y = rideDeltaMeters;
+  targetGroup.add(chassisGroup);
+  targetGroup.userData.streetChassisGroup = chassisGroup;
+  targetGroup.userData.rideDeltaMeters = rideDeltaMeters;
+
   // ============================================================================
-  // 4 CONTOURED LATHE TIRES + STEPPED ALLOY LIPS + Y-SPOKE WHEELS + CALIPERS
+  // 4 CONTOURED LATHE TIRES + STEPPED ALLOY LIPS + CUSTOM RIMS + CALIPERS + STANCE
   // ============================================================================
   const { tireWidth, wheelCenterX } = dim;
-  const wheelGeom = buildContouredTireGeometry(wheelRadius, tireWidth);
-  const rimBarrelGeom = buildSteppedRimLipGeometry(wheelRadius, tireWidth);
-  const brakeDiscGeom = new THREE.CylinderGeometry(wheelRadius * 0.57, wheelRadius * 0.57, 0.04, 18);
+  const isMudTire = modParts?.tires === 'mud_terrain_offroad';
+  const isDragRear = modParts?.tires === 'drag_radial';
+  const effectiveTireWidthFront = isMudTire ? tireWidth * 1.12 : tireWidth;
+  const effectiveTireWidthRear = isDragRear ? tireWidth * 1.24 : isMudTire ? tireWidth * 1.14 : tireWidth;
+
+  const frontWheelGeom = buildContouredTireGeometry(wheelRadius, effectiveTireWidthFront);
+  const rearWheelGeom =
+    effectiveTireWidthRear === effectiveTireWidthFront
+      ? frontWheelGeom
+      : buildContouredTireGeometry(wheelRadius, effectiveTireWidthRear);
+  const frontRimBarrelGeom = buildSteppedRimLipGeometry(wheelRadius, effectiveTireWidthFront);
+  const rearRimBarrelGeom =
+    effectiveTireWidthRear === effectiveTireWidthFront
+      ? frontRimBarrelGeom
+      : buildSteppedRimLipGeometry(wheelRadius, effectiveTireWidthRear);
+
+  const isRaceBrakes = modParts?.brakes === 'carbon_ceramic_race';
+  const isSportBrakes = modParts?.brakes === 'slotted_sport';
+  const discScale = isRaceBrakes ? 0.64 : isSportBrakes ? 0.60 : 0.57;
+  const brakeDiscGeom = new THREE.CylinderGeometry(wheelRadius * discScale, wheelRadius * discScale, 0.042, 18);
   brakeDiscGeom.rotateZ(Math.PI / 2);
-  const caliperGeom = buildCurvedCaliperGeometry(wheelRadius);
+  const caliperGeom = buildCurvedCaliperGeometry(wheelRadius * (isRaceBrakes ? 1.15 : 1.0));
 
-  const rimMaterial =
-    trimId === 'jesko_absolut_knc_gold' ||
-    trimId === 'agera_rs_gryphon' ||
-    archetype === 'mcmurtry_speirling'
-      ? mats.goldMat
-      : aeroStyle === 'widebody_gt'
-      ? mats.carbonMat
-      : mats.chromeMat;
+  const customRimHex = modApp?.rimColorHex;
+  const rimMaterial = customRimHex
+    ? new THREE.MeshStandardMaterial({
+        color: new THREE.Color(customRimHex),
+        metalness: customRimHex === '#18181b' ? 0.42 : 0.90,
+        roughness: customRimHex === '#18181b' ? 0.45 : 0.14,
+        envMapIntensity: 1.45,
+      })
+    : trimId === 'jesko_absolut_knc_gold' ||
+      trimId === 'agera_rs_gryphon' ||
+      archetype === 'mcmurtry_speirling'
+    ? mats.goldMat
+    : effectiveAeroStyle === 'widebody_gt'
+    ? mats.carbonMat
+    : mats.chromeMat;
 
-  const caliperColorHex =
-    archetype === 'koenigsegg_jesko'
+  const defaultCaliperHex =
+    archetype === 'koenigsegg_jesko' || archetype === 'lamborghini_aventador'
       ? 0x84cc16
+      : trimId === 'corvette_zr1x'
+      ? 0x38bdf8
+      : trimId === 'corvette_zr1'
+      ? 0xf97316
       : archetype === 'porsche_911' || archetype === 'nissan_gtr_r34_ztune' || archetype === 'nissan_gtr_r35'
       ? 0xfbbf24
       : archetype === 'bugatti_chiron_pur_sport' || archetype === 'rimac_nevera'
       ? 0x38bdf8
       : 0xef4444;
-  const caliperMat = getSharedCaliperMat(caliperColorHex);
+  const caliperColorNum = modApp?.caliperHex ? new THREE.Color(modApp.caliperHex).getHex() : defaultCaliperHex;
+  const caliperMat = getSharedCaliperMat(caliperColorNum);
+
+  const spacerMeters =
+    ((modTune?.trackSpacerMm ?? 0) / 1000) +
+    (modParts?.bodyKit === 'widebody_kit' ? 0.045 : modParts?.bodyKit === 'fender_flares' ? 0.025 : 0);
+  const moddedCenterX = wheelCenterX + spacerMeters;
+  const camberRad = THREE.MathUtils.degToRad(Math.abs(modTune?.camberDeg ?? 0));
+  const rimStyle = modApp?.rimStyle || 'stock';
 
   const cornerSpecs: Array<{
     key: keyof StreetCarWheelRig;
@@ -3251,20 +5310,39 @@ export function buildSculptedStreetCarBody(
     wz: number;
     isFront: boolean;
     isLeft: boolean;
+    skipMesh?: boolean;
   }> = [
-    { key: 'fl', wx: -wheelCenterX, wy: wheelRadius, wz: dim.frontAxleZ, isFront: true, isLeft: true },
-    { key: 'fr', wx: wheelCenterX, wy: wheelRadius, wz: dim.frontAxleZ, isFront: true, isLeft: false },
-    { key: 'rl', wx: -wheelCenterX, wy: wheelRadius, wz: dim.rearAxleZ, isFront: false, isLeft: true },
-    { key: 'rr', wx: wheelCenterX, wy: wheelRadius, wz: dim.rearAxleZ, isFront: false, isLeft: false },
+    {
+      key: 'fl',
+      wx: isThreeWheeler ? 0 : -moddedCenterX,
+      wy: wheelRadius,
+      wz: dim.frontAxleZ,
+      isFront: true,
+      isLeft: true,
+    },
+    {
+      key: 'fr',
+      wx: isThreeWheeler ? 0 : moddedCenterX,
+      wy: wheelRadius,
+      wz: dim.frontAxleZ,
+      isFront: true,
+      isLeft: false,
+      skipMesh: isThreeWheeler,
+    },
+    { key: 'rl', wx: -moddedCenterX, wy: wheelRadius, wz: dim.rearAxleZ, isFront: false, isLeft: true },
+    { key: 'rr', wx: moddedCenterX, wy: wheelRadius, wz: dim.rearAxleZ, isFront: false, isLeft: false },
   ];
 
   const rigCorners: Partial<StreetCarWheelRig> = {};
 
   for (const specCorner of cornerSpecs) {
-    const { key: cKey, wx, wy, wz, isFront, isLeft } = specCorner;
+    const { key: cKey, wx, wy, wz, isFront, isLeft, skipMesh } = specCorner;
     const suspGroup = new THREE.Group();
     suspGroup.name = `street_wheel_susp_${cKey}`;
     suspGroup.position.set(wx, wy, wz);
+    if (!isThreeWheeler && camberRad > 0.002) {
+      suspGroup.rotation.z = isLeft ? -camberRad : camberRad;
+    }
 
     const steerGroup = new THREE.Group();
     steerGroup.name = `street_wheel_steer_${cKey}`;
@@ -3274,38 +5352,95 @@ export function buildSculptedStreetCarBody(
     spinGroup.name = `street_wheel_spin_${cKey}`;
     steerGroup.add(spinGroup);
 
-    const outX = wx < 0 ? -0.095 : 0.095;
-    // Caliper stays mounted on steerGroup so it steers with front wheels without spinning
-    const caliperMesh = new THREE.Mesh(caliperGeom, caliperMat);
-    caliperMesh.position.set(outX * 0.68, 0, 0);
-    caliperMesh.rotation.x = wz < 0 ? 0.35 : -2.25;
-    steerGroup.add(caliperMesh);
-
-    const tireMesh = new THREE.Mesh(wheelGeom, mats.darkGrilleMat);
-    spinGroup.add(tireMesh);
-
-    const rimMesh = new THREE.Mesh(rimBarrelGeom, rimMaterial);
-    spinGroup.add(rimMesh);
-
-    const discMesh = new THREE.Mesh(brakeDiscGeom, mats.rotorMat);
-    discMesh.position.set(outX * 0.62, 0, 0);
-    spinGroup.add(discMesh);
-
-    for (let sIdx = 0; sIdx < 5; sIdx++) {
-      const baseAng = (sIdx * Math.PI * 2) / 5;
-      for (const ySplit of [-0.14, 0.14]) {
-        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.020, wheelRadius * 0.65, 0.022), rimMaterial);
-        const a = baseAng + ySplit;
-        spoke.rotation.x = a;
-        spoke.position.set(outX * 1.12, Math.cos(a) * wheelRadius * 0.32, Math.sin(a) * wheelRadius * 0.32);
-        spinGroup.add(spoke);
+    if (!skipMesh) {
+      const activeWidth = isFront ? effectiveTireWidthFront : effectiveTireWidthRear;
+      const outSign = wx < 0 ? -1 : wx > 0 ? 1 : 0;
+      const outX = outSign * (activeWidth * 0.38);
+      if (outX !== 0) {
+        // Caliper stays mounted on steerGroup so it steers with front wheels without spinning
+        const caliperMesh = new THREE.Mesh(caliperGeom, caliperMat);
+        caliperMesh.position.set(outX * 0.65, 0, 0);
+        caliperMesh.rotation.x = wz < 0 ? 0.35 : -2.25;
+        steerGroup.add(caliperMesh);
       }
-    }
 
-    const centerCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.035, 12), rimMaterial);
-    centerCap.rotation.z = Math.PI / 2;
-    centerCap.position.set(outX * 1.15, 0, 0);
-    spinGroup.add(centerCap);
+      const tireMesh = new THREE.Mesh(isFront ? frontWheelGeom : rearWheelGeom, mats.darkGrilleMat);
+      spinGroup.add(tireMesh);
+
+      if (isMudTire) {
+        for (let kIdx = 0; kIdx < 16; kIdx++) {
+          const ang = (kIdx * Math.PI * 2) / 16;
+          const lug = new THREE.Mesh(new THREE.BoxGeometry(activeWidth * 0.86, 0.028, 0.055), mats.darkGrilleMat);
+          lug.rotation.x = ang;
+          lug.position.set(0, Math.cos(ang) * (wheelRadius + 0.004), Math.sin(ang) * (wheelRadius + 0.004));
+          spinGroup.add(lug);
+        }
+      }
+
+      const rimMesh = new THREE.Mesh(isFront ? frontRimBarrelGeom : rearRimBarrelGeom, rimMaterial);
+      spinGroup.add(rimMesh);
+
+      const discMesh = new THREE.Mesh(brakeDiscGeom, mats.rotorMat);
+      discMesh.position.set(outX * 0.58, 0, 0);
+      spinGroup.add(discMesh);
+
+      if (rimStyle === 'turbofan_aero') {
+        const aeroDisc = new THREE.Mesh(
+          new THREE.CylinderGeometry(wheelRadius * 0.66, wheelRadius * 0.66, 0.026, 20),
+          rimMaterial
+        );
+        aeroDisc.rotation.z = Math.PI / 2;
+        aeroDisc.position.set(outX * 1.10, 0, 0);
+        spinGroup.add(aeroDisc);
+        for (let vIdx = 0; vIdx < 12; vIdx++) {
+          const a = (vIdx * Math.PI * 2) / 12;
+          const vane = new THREE.Mesh(new THREE.BoxGeometry(0.032, wheelRadius * 0.16, 0.022), mats.carbonMat);
+          vane.rotation.x = a;
+          vane.position.set(outX * 1.14, Math.cos(a) * wheelRadius * 0.52, Math.sin(a) * wheelRadius * 0.52);
+          spinGroup.add(vane);
+        }
+      } else if (rimStyle === 'te37_6spoke') {
+        for (let sIdx = 0; sIdx < 6; sIdx++) {
+          const a = (sIdx * Math.PI * 2) / 6;
+          const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.026, wheelRadius * 0.66, 0.042), rimMaterial);
+          spoke.rotation.x = a;
+          spoke.position.set(outX * 1.08, Math.cos(a) * wheelRadius * 0.34, Math.sin(a) * wheelRadius * 0.34);
+          spinGroup.add(spoke);
+        }
+      } else if (rimStyle === 'bbs_mesh') {
+        for (let sIdx = 0; sIdx < 10; sIdx++) {
+          const a = (sIdx * Math.PI * 2) / 10;
+          const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.018, wheelRadius * 0.66, 0.016), rimMaterial);
+          spoke.rotation.x = a + (sIdx % 2 === 0 ? 0.12 : -0.12);
+          spoke.position.set(outX * 1.06, Math.cos(a) * wheelRadius * 0.33, Math.sin(a) * wheelRadius * 0.33);
+          spinGroup.add(spoke);
+        }
+      } else if (rimStyle === 'deep_dish_5spoke') {
+        for (let sIdx = 0; sIdx < 5; sIdx++) {
+          const a = (sIdx * Math.PI * 2) / 5;
+          const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.030, wheelRadius * 0.62, 0.052), rimMaterial);
+          spoke.rotation.x = a;
+          spoke.position.set(outX * 0.96, Math.cos(a) * wheelRadius * 0.31, Math.sin(a) * wheelRadius * 0.31);
+          spinGroup.add(spoke);
+        }
+      } else {
+        for (let sIdx = 0; sIdx < 5; sIdx++) {
+          const baseAng = (sIdx * Math.PI * 2) / 5;
+          for (const ySplit of [-0.14, 0.14]) {
+            const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.020, wheelRadius * 0.65, 0.022), rimMaterial);
+            const a = baseAng + ySplit;
+            spoke.rotation.x = a;
+            spoke.position.set(outX * 1.12, Math.cos(a) * wheelRadius * 0.32, Math.sin(a) * wheelRadius * 0.32);
+            spinGroup.add(spoke);
+          }
+        }
+      }
+
+      const centerCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.035, 12), rimMaterial);
+      centerCap.rotation.z = Math.PI / 2;
+      centerCap.position.set(outX * 1.15, 0, 0);
+      spinGroup.add(centerCap);
+    }
 
     targetGroup.add(suspGroup);
 

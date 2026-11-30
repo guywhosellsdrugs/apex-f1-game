@@ -324,6 +324,50 @@ export const CITY_SERVICE_STATIONS: CityServiceStationSpec[] = [
   },
 ];
 
+export interface CityMechanicShopSpec {
+  id: string;
+  name: string;
+  brand: string;
+  x: number;
+  z: number;
+  radius: number;
+  streetLocation: string;
+  rotY?: number;
+}
+
+export const CITY_MECHANIC_SHOPS: CityMechanicShopSpec[] = [
+  {
+    id: 'mech_gaithersburg_apex',
+    name: 'Apex Customs & Dyno Tuning',
+    brand: 'APEX TUNING',
+    x: gx(280),
+    z: gz(1960),
+    radius: 24,
+    streetLocation: '19140 Airpark Rd & Woodfield Rd, Gaithersburg',
+    rotY: -0.1,
+  },
+  {
+    id: 'mech_rockville_motorsport',
+    name: 'Rockville Pike Alignment & Speed',
+    brand: 'PIKE MOTORSPORT',
+    x: -555,
+    z: 1485,
+    radius: 24,
+    streetLocation: '11200 Rockville Pike (MD-355), Rockville',
+    rotY: 0.25,
+  },
+  {
+    id: 'mech_baltimore_harbor',
+    name: 'Harbor Motor Mile Dyno Works',
+    brand: 'HARBOR DYNO',
+    x: 1152,
+    z: -225,
+    radius: 24,
+    streetLocation: '1152 E Fayette St, Downtown Baltimore',
+    rotY: 0,
+  },
+];
+
 export interface SpeedCameraSpec {
   id: string;
   name: string;

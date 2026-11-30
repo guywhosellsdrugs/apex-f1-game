@@ -1307,7 +1307,7 @@ export const CITY_DRIVING_METRO_CIRCUIT: CircuitInfo = {
   lapRecord: 'FREE ROAM',
   recordHolder: 'Gaithersburg Live Weather',
   description:
-    'Open-world Maryland map linking Downtown Baltimore (Rowhomes, Inner Harbor, Islamic Society of Baltimore, Baltimore Basilica) via I-270 & MD-355 to Gaithersburg (Islamic Center of Maryland, Old Town B&O Depot, St. Martin of Tours, Kentlands & RIO Lakefront), featuring 120+ traffic cars and live Gaithersburg MD weather & time physics.',
+    'Open-world Maryland map linking Downtown Baltimore via I-270 & MD-355 to Gaithersburg, with real estate & private home garages, realistic car modding & fault-diagnostic mechanic jobs, 120+ traffic cars, live Gaithersburg MD weather, and MCPD police pursuits.',
   skyColor: 0x0284c7,
   fogColor: 0x38bdf8,
   ambientLight: 0.92,

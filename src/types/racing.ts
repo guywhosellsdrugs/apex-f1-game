@@ -676,6 +676,8 @@ export interface TelemetryData {
   top3Drivers?: { position: number; shortName: string; teamColor: string; gapSeconds: number }[];
   manualGearMode?: boolean;
   manualGearHoldTimer?: number;
+  isSingleSpeed?: boolean;
+  transmissionType?: 'EV' | 'DIRECT_DRIVE';
   raceEngineerRadio?: {
     message: string;
     category: 'gap' | 'tires' | 'incident' | 'strategy' | 'start';

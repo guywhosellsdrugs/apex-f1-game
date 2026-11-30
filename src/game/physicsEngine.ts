@@ -54,6 +54,7 @@ import {
   buildCityInteractiveLandmarks,
   applyPlayerStreetCarVisual,
   getEffectiveStreetCarSpec,
+  isSingleSpeedStreetCar,
   CivilianCarEntity,
   PoliceCarEntity,
   PoliceRoadblockEntity,
@@ -70,11 +71,30 @@ import {
   CitySportVenueSpec,
   CitySportType,
   CITY_SERVICE_STATIONS,
+  CITY_MECHANIC_SHOPS,
   MARYLAND_SPEED_CAMERAS,
   CITY_CAR_MEET_ZONES,
   HouseExteriorProfile,
   CityBuildingBox,
+  CarModConfig,
+  ModdedCarTelemetry,
 } from './cityTrafficBuilder';
+import {
+  MOD_PART_CATEGORIES,
+  evaluateAppearancePatchCost,
+  getCarModCapabilities,
+  getCategoryOptionsForCar,
+  normalizeCarModConfig,
+  createDefaultCarModConfig,
+  type CarModAppearance,
+  type CarModTuning,
+  type PartCategoryKey,
+} from './carMods';
+import {
+  generateCustomerJobTicket,
+  type CustomerJobTicket,
+  type DiagnosticClueTool,
+} from './mechanicCustomers';
 import { getHomeFurnishingById } from './homeFurnishings';
 import type { LockpickTargetInfo } from '../components/LockpickMinigame';
 import {
@@ -318,6 +338,7 @@ export class PhysicsEngine {
   public handlingScore: number = 82;
   public downforceScore: number = 80;
   public brakesScore: number = 85;
+  private smoothedSteerInput: number = 0;
   private baseCareerRatings = {
     enginePowerRating: 85,
     engineReliability: 80,
@@ -495,10 +516,12 @@ export class PhysicsEngine {
     streetRepLevel: number;
     completedMissions: number;
     currentStreetCar: StreetCarSpec;
+    currentCarTelemetry: ModdedCarTelemetry | null;
     ownedCarIds: string[];
     unlockedTrimsByCar: Record<string, string[]>;
     activeTrimByCar: Record<string, string>;
     customPaintByCar: Record<string, string>;
+    carModsByCar: Record<string, CarModConfig>;
     ownedHouseIds: string[];
     activeHomeId: string | null;
     houseFurnishings: Record<string, string[]>;
@@ -566,6 +589,8 @@ export class PhysicsEngine {
       icon: string;
       price: number;
       isOwned: boolean;
+      garageSlots: number;
+      hasGarage: boolean;
       passiveIncomePerMin: number;
       distMeters: number;
       robPayoutCash: number;
@@ -701,6 +726,8 @@ export class PhysicsEngine {
       breachDelaySec?: number;
       mode?: 'heist' | 'explore';
       isOwnedHouse?: boolean;
+      garageSlots?: number;
+      hasGarage?: boolean;
       exteriorProfile?: HouseExteriorProfile;
     } | null;
     activeLockpickTarget: LockpickTargetInfo | null;
@@ -729,6 +756,13 @@ export class PhysicsEngine {
       brandColor: string;
       distMeters: number;
       cost: number;
+    } | null;
+    nearbyMechanicPrompt: {
+      id: string;
+      name: string;
+      brand: string;
+      streetLocation: string;
+      distMeters: number;
     } | null;
     nearbyCityBuildingPrompt: {
       id: string;
@@ -781,6 +815,11 @@ export class PhysicsEngine {
     groundClearanceInches: number;
     offRoadScore: number;
     tireLife: number;
+    isMechanicOnDuty: boolean;
+    activeGarageCustomer: CustomerJobTicket | null;
+    nextCustomerCooldownSec: number;
+    mechanicJobsCompleted: number;
+    isPlayerParked: boolean;
   } = {
     wantedStars: 0,
     pursuitState: 'CLEAR',
@@ -806,6 +845,7 @@ export class PhysicsEngine {
     streetRepLevel: 1,
     completedMissions: 0,
     currentStreetCar: CITY_STREET_CARS[0],
+    currentCarTelemetry: null,
     ownedCarIds: ['honda_civic', 'toyota_camry'],
     unlockedTrimsByCar: {
       honda_civic: ['civic_lx'],
@@ -816,6 +856,7 @@ export class PhysicsEngine {
       toyota_camry: 'camry_se',
     },
     customPaintByCar: {},
+    carModsByCar: {},
     ownedHouseIds: [],
     activeHomeId: null,
     houseFurnishings: {},
@@ -872,6 +913,7 @@ export class PhysicsEngine {
     nearbySportsPrompt: null,
     activeSportsMinigame: null,
     nearbyServicePrompt: null,
+    nearbyMechanicPrompt: null,
     nearbyCityBuildingPrompt: null,
     nearbyCarMeetPrompt: null,
     activeOutdoorJob: null,
@@ -884,6 +926,11 @@ export class PhysicsEngine {
     groundClearanceInches: 5.3,
     offRoadScore: 38,
     tireLife: 100,
+    isMechanicOnDuty: false,
+    activeGarageCustomer: null,
+    nextCustomerCooldownSec: 0,
+    mechanicJobsCompleted: 0,
+    isPlayerParked: true,
   };
 
   public currentWeather: GaithersburgWeather = (() => {
@@ -1776,8 +1823,78 @@ export class PhysicsEngine {
     return this.setManualGearMode(!this.manualGearMode);
   }
 
+  private isPlayerSingleSpeedVehicle(): boolean {
+    return this.isCityMode && isSingleSpeedStreetCar(this.cityPursuitStats.currentStreetCar?.id);
+  }
+
+  private getActivePlayerMaxRpm(): number {
+    if (!this.isCityMode || !this.cityPursuitStats.currentStreetCar) {
+      return 15000;
+    }
+    const carId = this.cityPursuitStats.currentStreetCar.id;
+    const activeTrimId = this.cityPursuitStats.activeTrimByCar[carId];
+    if (carId === 'mcmurtry_speirling') return 23000;
+    if (carId === 'rimac_nevera' || carId.startsWith('rivian_') || carId === 'gmc_hummer_ev_pickup') {
+      return 18000;
+    }
+    const redlineBonus = this.cityPursuitStats.currentCarTelemetry?.audio?.redlineBonusRpm || 0;
+    let baseRpm = 6500;
+    if (carId === 'ferrari_laferrari') baseRpm = 9250;
+    else if (carId === 'mazda_rx7_fd') {
+      baseRpm = activeTrimId === 'rx7_fd_veilside_3rotor' ? 9200 : 8500;
+    } else if (carId === 'porsche_911') baseRpm = 9000;
+    else if (carId === 'pagani_huayra') {
+      baseRpm = activeTrimId === 'huayra_r' ? 9000 : 6300;
+    } else if (carId === 'lamborghini_aventador') baseRpm = 8700;
+    else if (carId === 'chevy_corvette') {
+      baseRpm = activeTrimId?.includes('z06') ? 8600 : activeTrimId?.includes('zr1') ? 8000 : 6600;
+    } else if (carId === 'lamborghini_huracan' || carId === 'koenigsegg_jesko' || carId === 'mclaren_p1') {
+      baseRpm = 8500;
+    } else if (carId === 'koenigsegg_regera' || carId === 'koenigsegg_agera_rs') baseRpm = 8250;
+    else if (carId === 'nissan_gtr_r34' || carId === 'nissan_gtr_r34_ztune') baseRpm = 8200;
+    else if (carId === 'honda_nsx') {
+      baseRpm = activeTrimId === 'nsx_nc1_type_s' ? 7500 : 8000;
+    } else if (carId === 'honda_civic') baseRpm = 7800;
+    else if (carId === 'mitsubishi_evo_ix') baseRpm = 7600;
+    else if (carId === 'ford_mustang_gt' || carId === 'mazda_miata') baseRpm = 7500;
+    else if (
+      carId === 'nissan_silvia_s15' ||
+      carId === 'bmw_m4' ||
+      carId === 'toyota_supra_mk4' ||
+      carId === 'toyota_supra_mk5' ||
+      carId === 'nissan_gtr_r35'
+    ) {
+      baseRpm = 7200;
+    } else if (carId === 'bugatti_chiron_pur_sport' || carId === 'bugatti_chiron_super_sport') baseRpm = 6900;
+    else if (
+      carId === 'vw_golf' ||
+      carId === 'subaru_wrx' ||
+      carId === 'lamborghini_urus_performante' ||
+      carId === 'porsche_cayenne_turbo_gt' ||
+      carId === 'range_rover_sv' ||
+      carId === 'land_rover_defender_v8'
+    ) {
+      baseRpm = 6800;
+    } else if (carId === 'toyota_camry') baseRpm = 6600;
+    else if (carId === 'dodge_viper') baseRpm = 6400;
+    else if (carId === 'plymouth_barracuda') baseRpm = 6200;
+    else if (carId === 'vw_beetle') {
+      baseRpm = activeTrimId === 'beetle_classic_1600i' ? 5000 : 6500;
+    } else if (carId === 'reliant_robin') baseRpm = 5800;
+    else if (carId === 'toyota_tacoma_trd_pro' || carId === 'toyota_land_cruiser') baseRpm = 6000;
+    return baseRpm + redlineBonus;
+  }
+
   public forceShiftUp() {
     if (this.raceState !== 'racing' && this.raceState !== 'countdown') return;
+    if (this.isPlayerSingleSpeedVehicle()) {
+      if (this.playerGear === -1) {
+        this.playerGear = 1;
+        this.reverseHoldTimer = 0;
+        inputManager.rumble(0.18, 0.3, 45);
+      }
+      return;
+    }
     if (this.playerGear === -1) {
       this.playerGear = 1;
       this.reverseHoldTimer = 0;
@@ -1796,6 +1913,14 @@ export class PhysicsEngine {
 
   public forceShiftDown() {
     if (this.raceState !== 'racing' && this.raceState !== 'countdown') return;
+    if (this.isPlayerSingleSpeedVehicle()) {
+      if (this.playerGear >= 1 && this.playerSpeedKmh <= 12) {
+        this.playerGear = -1;
+        this.playerSpeedKmh = Math.min(0, this.playerSpeedKmh);
+        inputManager.rumble(0.2, 0.35, 55);
+      }
+      return;
+    }
     if (this.playerGear > 1) {
       this.playerGear--;
       this.lastAutoForceShiftDir = 'down';
@@ -2126,7 +2251,8 @@ export class PhysicsEngine {
 
     const compoundSpec = TIRE_COMPOUND_SPECS[this.tireCompound];
     const compoundWearRate = compoundSpec.wearRateMultiplier;
-    const compoundBaseGrip = compoundSpec.baseGripMultiplier;
+    const modTireMult = this.isCityMode ? (this.cityPursuitStats.currentCarTelemetry?.tireCompoundGripMult ?? 1.0) : 1.0;
+    const compoundBaseGrip = compoundSpec.baseGripMultiplier * modTireMult;
 
     if (this.raceState === 'racing' && !this.isQualifyingMode && Math.abs(this.playerSpeedKmh) > 8) {
       const absSpeedKmh = Math.abs(this.playerSpeedKmh);
@@ -2440,8 +2566,12 @@ export class PhysicsEngine {
 
           if (drivetrain === 'RWD') {
             // Compute realistic traction hook-up speed:
-            // High-handling / sticky-tire RWD cars (e.g. Porsche 911, Corvette Z06, Viper, Demon 170) hook up quickly;
+            // High-handling / sticky-tire RWD cars (e.g. Porsche 911, Corvette Z06, Viper, Demon 170) or Drag Radials hook up quickly;
             // heavy street muscle cars spin briefly off the line then hook & launch cleanly.
+            const modTireTier = this.citySave.carModsByCar?.[carId]?.parts?.tires || 'stock';
+            const diffLockPct = this.cityPursuitStats.currentCarTelemetry?.diffLockPct ?? 45;
+            const diffDriftBias = Math.max(0, (diffLockPct - 45) / 55);
+            const dragHookScale = modTireTier === 'drag_radial' ? 0.56 : modTireTier === 'semi_slick_track' ? 0.72 : 1.0;
             const baseHookSpeed =
               this.handlingScore >= 94 || zeroToSixty <= 2.6
                 ? 22
@@ -2450,7 +2580,7 @@ export class PhysicsEngine {
                 : isMuscleCar
                 ? 42
                 : 34;
-            const hookSpeedKmh = baseHookSpeed * (wetMult > 1.05 ? 1.45 : 1.0);
+            const hookSpeedKmh = baseHookSpeed * dragHookScale * (wetMult > 1.05 ? 1.45 : 1.0);
 
             if (absRoadSpd < 7) {
               this.rwdTractionHooked = false;
@@ -2467,30 +2597,31 @@ export class PhysicsEngine {
             let launchSpin = 0;
             if (!this.rwdTractionHooked && input.throttle > 0.52) {
               const preHookFrac = Math.max(0, 1.0 - absRoadSpd / Math.max(18, hookSpeedKmh));
-              launchSpin = (input.throttle - 0.42) * hpFactor * preHookFrac * handlingGuard * 1.18;
+              launchSpin = (input.throttle - 0.42) * hpFactor * preHookFrac * handlingGuard * (modTireTier === 'drag_radial' ? 0.45 : 1.18);
             } else if (wetMult > 1.08 && absRoadSpd < 55 && input.throttle > 0.72) {
               launchSpin = (input.throttle - 0.62) * hpFactor * (1.0 - absRoadSpd / 58) * (wetMult - 1.0) * 1.3;
             }
 
             // Once hooked on dry pavement, normal turns grip cleanly without slipping!
-            // Power-oversteer only breaks loose when deliberately provoked at low/mid speed with full lock + full throttle
-            // in lower-handling RWD cars (or on wet/snowy roads).
+            // Power-oversteer breaks loose when provoked at low/mid speed or with a high-lock drift differential.
             let cornerPowerSlip = 0;
             const isDry = wetMult <= 1.05;
             if (isDry) {
+              const steerTrig = 0.76 - diffDriftBias * 0.28;
+              const throttleTrig = 0.86 - diffDriftBias * 0.22;
               if (
-                this.handlingScore < 90 &&
+                (this.handlingScore < 90 || diffDriftBias > 0.45) &&
                 absRoadSpd >= 18 &&
-                absRoadSpd <= 62 &&
-                Math.abs(input.steer) > 0.76 &&
-                input.throttle > 0.86
+                absRoadSpd <= 78 &&
+                Math.abs(input.steer) > steerTrig &&
+                input.throttle > throttleTrig
               ) {
                 cornerPowerSlip =
-                  (Math.abs(input.steer) - 0.72) *
-                  (input.throttle - 0.78) *
+                  (Math.abs(input.steer) - (steerTrig - 0.04)) *
+                  (input.throttle - (throttleTrig - 0.08)) *
                   hpFactor *
-                  handlingGuard *
-                  1.85;
+                  (handlingGuard + diffDriftBias * 0.65) *
+                  (1.85 + diffDriftBias * 0.85);
               }
             } else if (absRoadSpd > 18 && absRoadSpd < 95 && Math.abs(input.steer) > 0.45 && input.throttle > 0.62) {
               cornerPowerSlip =
@@ -2502,7 +2633,7 @@ export class PhysicsEngine {
               targetRoadSpinKmh = 20 + roadSpinFactor * 88;
               surfaceGrip *= Math.max(0.72, 1.0 - roadSpinFactor * 0.18);
               if (cornerPowerSlip > 0.18 && absRoadSpd > 20) {
-                targetSlipAngle = -Math.sign(input.steer) * Math.min(0.24, roadSpinFactor * Math.abs(input.steer) * 0.25);
+                targetSlipAngle = -Math.sign(input.steer) * Math.min(0.28 + diffDriftBias * 0.12, roadSpinFactor * Math.abs(input.steer) * 0.28);
                 if (cornerPowerSlip > 0.26) {
                   this.playerHeading += -input.steer * 0.008 * roadSpinFactor * dt * 60;
                 }
@@ -2625,8 +2756,10 @@ export class PhysicsEngine {
       this.playerRpm = 0;
     }
 
+    const isSingleSpeed = this.isPlayerSingleSpeedVehicle();
+
     // Smooth, Crash-Free Forward vs Reverse Gear Switching:
-    // Pressing Throttle (W / Up) while in Reverse shifts cleanly back to 1st Gear
+    // Pressing Throttle (W / Up) while in Reverse shifts cleanly back to Forward Drive
     if (input.throttle > 0.08 && this.playerGear === -1) {
       if (this.playerSpeedKmh < -8) {
         this.playerSpeedKmh = Math.min(0, this.playerSpeedKmh + 85 * dt * 3.6);
@@ -2634,7 +2767,9 @@ export class PhysicsEngine {
         this.playerSpeedKmh = Math.max(0, this.playerSpeedKmh);
         this.playerGear = 1;
         this.reverseHoldTimer = 0;
-        soundEngine.playGearShift(false);
+        if (!isSingleSpeed) {
+          soundEngine.playGearShift(false);
+        }
       }
     }
 
@@ -2645,23 +2780,25 @@ export class PhysicsEngine {
       if (this.reverseHoldTimer >= reverseEngageDelay && this.playerGear !== -1) {
         this.playerGear = -1;
         this.playerSpeedKmh = 0;
-        soundEngine.playGearShift(true);
+        if (!isSingleSpeed) {
+          soundEngine.playGearShift(true);
+        }
       }
     } else if (input.brake < 0.15 || input.handbrake) {
       this.reverseHoldTimer = 0;
     }
 
     if (this.playerGear !== -1) {
-      // FORWARD GEARS (1 to 8)
-      this.playerGear = Math.max(1, Math.min(8, this.playerGear));
+      // FORWARD GEARS (1 to 8, or single-speed Direct Drive for EVs & Koenigsegg Regera)
+      this.playerGear = isSingleSpeed ? 1 : Math.max(1, Math.min(8, this.playerGear));
 
       let curMax = this.gearMaxSpeeds[this.playerGear] || 400;
       let curMin = this.gearMaxSpeeds[this.playerGear - 1] || 0;
       const prevGearMin = this.gearMaxSpeeds[Math.max(0, this.playerGear - 2)] || 0;
 
-      // In AUTOMATIC mode (!this.manualGearMode), the car ALWAYS keeps shifting automatically,
-      // while also letting the player force-shift up ([F]) or down ([V]) at any time!
-      if (!this.manualGearMode) {
+      // In AUTOMATIC mode (!this.manualGearMode), multi-gear cars shift automatically,
+      // while single-speed EVs & Koenigsegg Regera stay in continuous direct drive with zero shifts.
+      if (!isSingleSpeed && !this.manualGearMode) {
         const holdUpUndo = this.manualGearHoldTimer > 0 && this.lastAutoForceShiftDir === 'down';
         const holdDownUndo = this.manualGearHoldTimer > 0 && this.lastAutoForceShiftDir === 'up';
 
@@ -2689,46 +2826,57 @@ export class PhysicsEngine {
 
       const gearSpan = Math.max(1, curMax - curMin);
       const speedInGear = this.playerSpeedKmh - curMin;
-      const rawRpmFrac = speedInGear / gearSpan;
+      const rawRpmFrac = isSingleSpeed
+        ? Math.max(0, Math.min(1.02, this.playerSpeedKmh / Math.max(120, this.cityStreetCarTopSpeedKmh || 300)))
+        : speedInGear / gearSpan;
       const rpmFrac = Math.max(-0.12, Math.min(1.06, rawRpmFrac));
-      const limiterJitter = rawRpmFrac > 1.0 ? Math.sin(this.raceTimer * 95) * 280 : 0;
+      const limiterJitter = !isSingleSpeed && rawRpmFrac > 1.0 ? Math.sin(this.raceTimer * 95) * 280 : 0;
 
       if (this.isCityMode && this.cityPursuitStats.currentStreetCar) {
         const carId = this.cityPursuitStats.currentStreetCar.id;
-        const activeTrimId = this.cityPursuitStats.activeTrimByCar[carId];
-        const streetIdle = 800;
-        const streetRedline =
-          carId === 'porsche_911'
-            ? 9000
-            : carId === 'chevy_corvette'
-            ? (activeTrimId?.includes('z06') ? 8600 : 6600)
-            : carId === 'lamborghini_huracan' || carId === 'koenigsegg_jesko'
-            ? 8500
-            : carId.includes('challenger') || carId.includes('charger') || carId.includes('camaro') || carId.includes('escalade')
-            ? 6500
-            : carId === 'nissan_gtr_r34' || carId === 'nissan_gtr_r34_ztune'
-            ? 8200
-            : 7000;
-        const safeRpmFrac = Math.max(0, rpmFrac);
+        const streetRedline = this.getActivePlayerMaxRpm();
         const activeWheelSpinKmh = surface.offTrack ? this.grassWheelSpinKmh : this.roadWheelSpinKmh;
-        const spinRpmFlare =
-          activeWheelSpinKmh > 10
-            ? Math.min(2400, activeWheelSpinKmh * 22)
-            : 0;
-        this.playerRpm = Math.max(
-          streetIdle * 0.9,
-          Math.min(
-            streetRedline * 1.06,
-            streetIdle + safeRpmFrac * (streetRedline - streetIdle) + spinRpmFlare + limiterJitter
-          )
-        );
+
+        if (isSingleSpeed) {
+          const topKmh = Math.max(120, this.cityStreetCarTopSpeedKmh || 300);
+          const speedProgress = Math.max(0, Math.min(1.03, this.playerSpeedKmh / topKmh));
+          if (carId === 'koenigsegg_regera') {
+            // Koenigsegg Direct Drive (KDD): hydraulic coupling engages seamlessly up to ~50 km/h, then rises linearly to 8,250 RPM at Vmax
+            const regeraIdle = 900;
+            const couplingLaunchRpm =
+              speedProgress < 0.14
+                ? regeraIdle + (speedProgress / 0.14) * 2550 + input.throttle * 650
+                : 3450 + ((speedProgress - 0.14) / 0.86) * (streetRedline - 3450);
+            const regeraSpinFlare = activeWheelSpinKmh > 8 ? Math.min(1600, activeWheelSpinKmh * 18) : 0;
+            this.playerRpm = Math.max(regeraIdle, Math.min(streetRedline * 1.02, couplingLaunchRpm + regeraSpinFlare));
+          } else {
+            // Pure Electric Direct Drive: motor speed scales directly with wheel speed (0 -> 18,000/23,000 RPM)
+            const evBaseRpm = Math.pow(speedProgress, 0.92) * streetRedline;
+            const evSpinFlare = activeWheelSpinKmh > 6 ? Math.min(3400, activeWheelSpinKmh * 42) : 0;
+            this.playerRpm = Math.max(0, Math.min(streetRedline * 1.03, evBaseRpm + evSpinFlare));
+          }
+        } else {
+          const streetIdle = 800;
+          const safeRpmFrac = Math.max(0, rpmFrac);
+          const spinRpmFlare =
+            activeWheelSpinKmh > 10
+              ? Math.min(2400, activeWheelSpinKmh * 22)
+              : 0;
+          this.playerRpm = Math.max(
+            streetIdle * 0.9,
+            Math.min(
+              streetRedline * 1.06,
+              streetIdle + safeRpmFrac * (streetRedline - streetIdle) + spinRpmFlare + limiterJitter
+            )
+          );
+        }
       } else {
         this.playerRpm = Math.max(3600, Math.min(15000, 4500 + rpmFrac * 10500 + limiterJitter));
       }
 
       let gearTorqueMultiplier = 1.0;
       let engineBrakingDrag = 0;
-      if (this.manualGearMode || this.manualGearHoldTimer > 0) {
+      if (!isSingleSpeed && (this.manualGearMode || this.manualGearHoldTimer > 0)) {
         if (rawRpmFrac < -0.15) {
           gearTorqueMultiplier = Math.max(0.68, 1.0 + (rawRpmFrac + 0.15) * 0.65);
         } else if (rawRpmFrac >= 0.55 && rawRpmFrac <= 0.98) {
@@ -2782,7 +2930,7 @@ export class PhysicsEngine {
           : this.tireLife < 40
           ? 14 * (1 - (this.tireLife - 15) / 25)
           : 0;
-      const gearSpeedCap = this.manualGearMode && this.playerGear < 8 ? curMax + 6 : 550;
+      const gearSpeedCap = !isSingleSpeed && this.manualGearMode && this.playerGear < 8 ? curMax + 6 : 550;
       const minTerminalFloor = this.isCityMode ? 145 : 190;
       const tireWearGrassPenalty = this.isCityMode && this.tireLife < 40 ? 12 * (1 - this.tireLife / 40) : 0;
       const targetTerminalKmh = surface.offTrack
@@ -2799,9 +2947,20 @@ export class PhysicsEngine {
         const zeroToSixty = Math.max(1.30, this.cityPursuitStats.currentStreetCar.zeroToSixtySec || 4.5);
         // Average acceleration to 60 mph (26.8224 m/s) in zeroToSixty seconds:
         const targetAvgAccel = 26.8224 / zeroToSixty;
-        // Gear torque mechanical advantage curve (1st gear produces greatest mechanical torque multiplier, tapering across higher gears)
-        const streetGearTorque = [1.0, 1.34, 1.15, 0.96, 0.82, 0.70, 0.58, 0.48, 0.40][Math.max(1, Math.min(8, this.playerGear))];
-        baseAccel = targetAvgAccel * streetGearTorque;
+        if (isSingleSpeed) {
+          const topKmh = Math.max(120, this.cityStreetCarTopSpeedKmh || 300);
+          const speedFrac = Math.min(1, Math.max(0, this.playerSpeedKmh / topKmh));
+          // Continuous single-ratio direct-drive curve (instant EV torque or KDD Regera pull tapering smoothly at Vmax)
+          const directTorque =
+            this.cityPursuitStats.currentStreetCar.id === 'koenigsegg_regera'
+              ? 1.18 - 0.56 * speedFrac
+              : 1.28 - 0.72 * speedFrac;
+          baseAccel = targetAvgAccel * directTorque;
+        } else {
+          // Gear torque mechanical advantage curve (1st gear produces greatest mechanical torque multiplier, tapering across higher gears)
+          const streetGearTorque = [1.0, 1.34, 1.15, 0.96, 0.82, 0.70, 0.58, 0.48, 0.40][Math.max(1, Math.min(8, this.playerGear))];
+          baseAccel = targetAvgAccel * streetGearTorque;
+        }
       }
 
       const speedRatio = Math.min(1.05, this.playerSpeedKmh / Math.max(24, targetTerminalKmh));
@@ -2855,7 +3014,7 @@ export class PhysicsEngine {
           this.playerSpeedKmh = Math.max(targetTerminalKmh, this.playerSpeedKmh - overspeedDrag * dt * 3.6);
         }
       } else {
-        const manualEngineBrake = (this.manualGearMode || this.manualGearHoldTimer > 0) && rawRpmFrac > 0.7 ? 2.2 : 0;
+        const manualEngineBrake = !isSingleSpeed && (this.manualGearMode || this.manualGearHoldTimer > 0) && rawRpmFrac > 0.7 ? 2.2 : 0;
         const grassCoastMult = surface.offTrack ? (this.isCityMode ? 1.65 : 2.2) : 1.0;
         const coastDrag = (1.8 + (this.playerSpeedKmh / 350) * 4.5 + manualEngineBrake) * grassCoastMult;
         this.playerSpeedKmh = Math.max(0, this.playerSpeedKmh - (coastDrag + overspeedDrag) * dt * 3.6);
@@ -2863,7 +3022,7 @@ export class PhysicsEngine {
 
       if (effectiveBrake > 0 || input.handbrake) {
         // Calibrated realistic progressive braking deceleration + dedicated E-brake rear lockup:
-        const brakesScoreClamped = Math.max(60, Math.min(105, this.brakesScore));
+        const brakesScoreClamped = Math.max(60, Math.min(126, this.brakesScore));
         const brakePower = (7.5 + ((brakesScoreClamped - 60) / 45) * 8.5) * gripMultiplier;
         const handbrakeDecel = input.handbrake ? (effectiveThrottle > 0.1 ? 5.6 : 11.4) : 0;
         const totalDecel = brakePower * effectiveBrake + handbrakeDecel;
@@ -2882,7 +3041,15 @@ export class PhysicsEngine {
       this.playerSpeedKmh = Math.max(0, this.playerSpeedKmh);
     } else {
       // REVERSE GEAR (-1): Smooth, responsive backing up with zero lockups
-      this.playerRpm = 4600 + Math.min(5000, Math.abs(this.playerSpeedKmh) * 90);
+      if (isSingleSpeed) {
+        const revRatio = Math.min(1, Math.abs(this.playerSpeedKmh) / 48);
+        this.playerRpm =
+          this.cityPursuitStats.currentStreetCar?.id === 'koenigsegg_regera'
+            ? 850 + revRatio * 2600
+            : Math.round(revRatio * 3600);
+      } else {
+        this.playerRpm = 4600 + Math.min(5000, Math.abs(this.playerSpeedKmh) * 90);
+      }
       if (!isCrashingWait && !isFalseStartStalled && !input.handbrake && input.brake > 0.05 && input.throttle < 0.1) {
         const maxReverseKmh = this.isCityMode ? -48 : -55;
         if (this.playerSpeedKmh > maxReverseKmh) {
@@ -2899,50 +3066,70 @@ export class PhysicsEngine {
       this.playerCar.setBraking(input.brake > 0.05 || input.handbrake);
     }
 
-    // DISTINCT HANDLING & CORNERING / WEAVING DYNAMICS (Uncapped ratings):
-    // "ok now fix the handling because just cuz the handling is better doesnt make it so sensitive or so stiff it makes it easier to corner and weave and turn"
-    // Better handling does NOT make the car stiff, wooden, or twitchy.
-    // Instead, it gives the car agile, fluid chassis response, effortless cornering bite, smooth rapid weaving between traffic,
-    // and eliminates heavy understeer pushing wide when carving through turns!
+    // DISTINCT HANDLING & CORNERING / WEAVING DYNAMICS (Composed, non-twitchy steering):
+    // Good handling does NOT mean hyper-sensitive or twitchy steering!
+    // Steering rack weight & turn-in speed stay calm, progressive, and predictable across all cars,
+    // while high handling & downforce eliminate understeer push, hold tighter cornering speed without washing wide,
+    // and keep chassis balance planted through rapid transitions.
     const handlingScoreClamped = Math.max(70, this.handlingScore);
-    const handlingNorm = (handlingScoreClamped - 70) / 30; // 0 at baseline 70, 1.0 at 100, >1.0 for hyper
-    const downforceNorm = Math.max(0.1, (this.downforceScore - 70) / 30);
+    const handlingNorm = Math.max(0, (handlingScoreClamped - 70) / 30); // 0 at baseline 70, 1.0 at 100, >1.0 for hyper
+    const downforceNorm = Math.max(0, (this.downforceScore - 70) / 30);
 
     const speed = Math.abs(this.playerSpeedKmh);
 
-    // Natural, fluid speed-scaled steering authority:
-    // High-downforce & track-focused chassis (e.g. McMurtry Speirling) retain huge cornering speed without washing out,
-    // while heavier muscle cars (e.g. Challenger) wash wide at speed and require earlier braking.
+    // Progressive steering rack smoothing:
+    // Prevents keyboard A/D or sudden taps from snapping 0 -> 1.0 in a single frame,
+    // while returning cleanly to center (~11.5/s) for accurate lane placement and drift catches.
+    const targetSteerRaw = this.playerCrashWaitTimer > 0 ? input.steer * 0.2 : input.steer;
+    const isReturningOrCountering =
+      Math.abs(targetSteerRaw) < Math.abs(this.smoothedSteerInput) ||
+      Math.sign(targetSteerRaw) !== Math.sign(this.smoothedSteerInput);
+    const rackTurnInRate = 6.6 + Math.min(2.0, handlingNorm * 1.1);
+    const rackRate = isReturningOrCountering ? 11.5 : rackTurnInRate;
+    const maxStep = rackRate * Math.min(0.05, dt);
+    const steerDelta = targetSteerRaw - this.smoothedSteerInput;
+    if (Math.abs(steerDelta) <= maxStep) {
+      this.smoothedSteerInput = targetSteerRaw;
+    } else {
+      this.smoothedSteerInput += Math.sign(steerDelta) * maxStep;
+    }
+    if (Math.abs(this.smoothedSteerInput) < 0.002 && targetSteerRaw === 0) {
+      this.smoothedSteerInput = 0;
+    }
+
+    // Speed-scaled steering authority:
+    // Gentle reduction as velocity rises so highway driving stays rock-steady and composed.
     const speedRatio = Math.min(360, speed) / 220;
     const citySpeedWashoutScale = this.isCityMode
-      ? 195 + Math.max(0, downforceNorm - 0.35) * 175
-      : 210;
-    const speedDamping = 1.0 / (1.0 + Math.pow(speed / citySpeedWashoutScale, 1.15) * 0.72);
-    // Smooth natural turn authority (1.75):
-    const naturalSensitivity = 1.75 * speedDamping;
+      ? 205 + Math.min(185, downforceNorm * 120 + handlingNorm * 45)
+      : 220 + Math.min(140, downforceNorm * 95);
+    const speedDamping = 1.0 / (1.0 + Math.pow(speed / citySpeedWashoutScale, 1.25) * 0.78);
+    const naturalSensitivity = (this.isCityMode ? 1.32 : 1.48) * speedDamping;
 
-    // Cornering bite & understeer elimination from handling:
-    // Baseline/heavy cars push heavily when throttle is pinned. High-handling track weapons carve cleanly:
+    // Cornering bite & understeer elimination from handling (real grip advantage without twitchiness):
+    // Heavy/baseline cars push wide under throttle; high-handling cars hold their apex cleanly under power.
     const effectiveThrottleVal = this.playerCrashWaitTimer > 0 ? 0 : input.throttle;
-    const understeerMitigation = Math.min(0.46, handlingNorm * 0.32);
+    const understeerMitigation = Math.min(0.46, handlingNorm * 0.34);
     const throttleUndersteer = effectiveThrottleVal > 0.05
-      ? Math.max(this.isCityMode ? 0.56 : 0.68, 1.0 - (speedRatio * effectiveThrottleVal * Math.max(0.02, (this.isCityMode ? 0.48 : 0.40) - understeerMitigation)))
+      ? Math.max(
+          this.isCityMode ? 0.56 : 0.68,
+          1.0 - speedRatio * effectiveThrottleVal * Math.max(0.015, (this.isCityMode ? 0.48 : 0.40) - understeerMitigation)
+        )
       : 1.0;
 
-    // Fluid weaving agility & lateral grip contrast:
+    // Keep low-speed steering sensitivity tightly bounded (0.94..1.12) so great handling never feels twitchy:
     const corneringAgility = this.isCityMode
-      ? 0.82 + Math.min(0.84, handlingNorm * 0.50)
-      : 1.0 + Math.min(0.35, handlingNorm * 0.20);
-    const gripHold = this.isCityMode
-      ? Math.min(1.48, 0.88 + Math.min(0.60, downforceNorm * 0.31))
-      : Math.min(1.22, 0.95 + Math.min(0.25, downforceNorm * 0.16));
+      ? 0.94 + Math.min(0.18, handlingNorm * 0.12)
+      : 0.97 + Math.min(0.14, handlingNorm * 0.10);
 
-    // Dynamic progressive steering curve:
-    // Linear center zone (82%) provides immediate, direct response for smooth weaving between rival cars,
-    // with progressive exponent (1.25) so full wheel lock never feels dead or stiff:
-    const steerInput = this.playerCrashWaitTimer > 0 ? input.steer * 0.2 : input.steer;
+    // High-speed downforce stability helps hold sweeping high-speed turns without multiplying low-speed turn rate:
+    const highSpeedBlend = Math.max(0, Math.min(1, (speed - 85) / 140));
+    const gripHold = 1.0 + highSpeedBlend * Math.min(0.24, downforceNorm * 0.14);
+
+    // Progressive steering response curve: calm precision around center, full authority near lock.
+    const steerInput = this.smoothedSteerInput;
     const steerAbs = Math.abs(steerInput);
-    const fluidSteer = Math.sign(steerInput) * (steerAbs * 0.82 + Math.pow(steerAbs, 1.25) * 0.18);
+    const fluidSteer = Math.sign(steerInput) * (steerAbs * 0.44 + Math.pow(steerAbs, 1.82) * 0.56);
 
     const handbrakeTurnBoost = input.handbrake && speed > 14 ? 1.52 : 1.0;
     const turnRate = fluidSteer * naturalSensitivity * throttleUndersteer * corneringAgility * gripHold * gripMultiplier * handbrakeTurnBoost * dt;
@@ -3553,11 +3740,15 @@ export class PhysicsEngine {
       }
     }
 
+    const activeStreetCarId = this.isCityMode ? this.cityPursuitStats.currentStreetCar?.id : undefined;
+    const activeSingleSpeed = this.isPlayerSingleSpeedVehicle();
+    const activeMaxRpm = this.getActivePlayerMaxRpm();
+
     this.telemetry = {
       speedKmh: Math.abs(Math.round(this.playerSpeedKmh)),
-      gear: this.playerGear === -1 ? 0 : this.playerGear,
+      gear: this.playerGear === -1 ? 0 : activeSingleSpeed ? 1 : this.playerGear,
       rpm: Math.round(safeRpm),
-      maxRpm: 15000,
+      maxRpm: activeMaxRpm,
       throttle: input.throttle,
       brake: input.brake,
       handbrakeActive: this.handbrakeActive,
@@ -3628,6 +3819,12 @@ export class PhysicsEngine {
       launchBannerTimer: this.launchBannerTimer > 0 ? Number(this.launchBannerTimer.toFixed(1)) : 0,
       manualGearMode: this.manualGearMode,
       manualGearHoldTimer: this.manualGearHoldTimer > 0 ? Number(this.manualGearHoldTimer.toFixed(1)) : 0,
+      isSingleSpeed: activeSingleSpeed || undefined,
+      transmissionType: activeSingleSpeed
+        ? activeStreetCarId === 'koenigsegg_regera'
+          ? 'DIRECT_DRIVE'
+          : 'EV'
+        : undefined,
       raceEngineerRadio: this.engineerRadioTimer > 0 ? this.raceEngineerRadio : undefined,
       leaderShortName: this.telemetry.leaderShortName,
       leaderDriverName: this.telemetry.leaderDriverName,
@@ -4920,6 +5117,7 @@ export class PhysicsEngine {
     this.cityPursuitStats.unlockedTrimsByCar = { ...(this.citySave.unlockedTrimsByCar || {}) };
     this.cityPursuitStats.activeTrimByCar = { ...(this.citySave.activeTrimByCar || {}) };
     this.cityPursuitStats.customPaintByCar = { ...this.citySave.customPaintByCar };
+    this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
     this.cityPursuitStats.ownedHouseIds = [...(this.citySave.ownedHouseIds || [])];
     this.cityPursuitStats.activeHomeId = this.citySave.activeHomeId || null;
     const syncedFurnishings: Record<string, string[]> = {};
@@ -5180,10 +5378,11 @@ export class PhysicsEngine {
     }
   }
 
-  public equipCityStreetCar(carId: string) {
+  public equipCityStreetCar(carId: string, skipVisualRebuild: boolean = false) {
     const baseSpec = CITY_STREET_CARS.find((c) => c.id === carId) || CITY_STREET_CARS[0];
     if (!this.citySave.unlockedTrimsByCar) this.citySave.unlockedTrimsByCar = {};
     if (!this.citySave.activeTrimByCar) this.citySave.activeTrimByCar = {};
+    if (!this.citySave.carModsByCar) this.citySave.carModsByCar = {};
 
     const defaultTrimId = baseSpec.trims[0]?.id || '';
     if (!this.citySave.unlockedTrimsByCar[baseSpec.id] || this.citySave.unlockedTrimsByCar[baseSpec.id].length === 0) {
@@ -5194,20 +5393,25 @@ export class PhysicsEngine {
     }
 
     const activeTrimId = this.citySave.activeTrimByCar[baseSpec.id] || defaultTrimId;
-    const effectiveSpec = getEffectiveStreetCarSpec(baseSpec, activeTrimId);
+    const modConfig = this.citySave.carModsByCar[baseSpec.id]
+      ? normalizeCarModConfig(this.citySave.carModsByCar[baseSpec.id])
+      : null;
+    const effectiveSpec = getEffectiveStreetCarSpec(baseSpec, activeTrimId, modConfig);
 
     this.citySave.selectedCarId = baseSpec.id;
     saveMetroCitySave(this.citySave);
 
     this.cityStreetCarTopSpeedKmh = effectiveSpec.topSpeedKmh;
     const vTop = Math.max(160, effectiveSpec.topSpeedKmh);
+    const finalDrive = effectiveSpec.modTelemetry?.finalDriveRatio ?? 3.55;
+    const gearRatioTightness = Math.max(0.88, Math.min(1.12, 3.55 / finalDrive));
     this.gearMaxSpeeds = [
       0,
-      Math.round(vTop * 0.26),
-      Math.round(vTop * 0.44),
-      Math.round(vTop * 0.60),
-      Math.round(vTop * 0.76),
-      Math.round(vTop * 0.88),
+      Math.round(vTop * 0.26 * gearRatioTightness),
+      Math.round(vTop * 0.44 * gearRatioTightness),
+      Math.round(vTop * 0.60 * gearRatioTightness),
+      Math.round(vTop * 0.76 * gearRatioTightness),
+      Math.round(vTop * 0.88 * Math.sqrt(gearRatioTightness)),
       Math.round(vTop * 1.00),
       Math.round(vTop * 1.06),
       Math.round(vTop * 1.12),
@@ -5216,17 +5420,18 @@ export class PhysicsEngine {
     this.accelerationScore = effectiveSpec.accelerationScore;
     this.handlingScore = effectiveSpec.handlingScore;
     this.brakesScore = effectiveSpec.brakesScore;
-    if (baseSpec.id === 'mcmurtry_speirling') {
-      this.downforceScore = 128; // 2,000kg ground-effect suction fan grip at any speed
-    } else {
-      this.downforceScore = Math.max(76, effectiveSpec.handlingScore);
-    }
+    this.downforceScore =
+      effectiveSpec.downforceScore ??
+      (baseSpec.id === 'mcmurtry_speirling' ? 128 : Math.max(76, effectiveSpec.handlingScore));
 
     const customHexStr = this.citySave.customPaintByCar[baseSpec.id];
-    applyPlayerStreetCarVisual(this.playerCar, baseSpec, customHexStr, activeTrimId);
-    soundEngine.setStreetCarEngineProfile(baseSpec.id, activeTrimId);
+    if (!skipVisualRebuild) {
+      applyPlayerStreetCarVisual(this.playerCar, baseSpec, customHexStr, activeTrimId, modConfig);
+    }
+    soundEngine.setStreetCarEngineProfile(baseSpec.id, activeTrimId, effectiveSpec.modTelemetry?.audio);
 
     this.cityPursuitStats.currentStreetCar = effectiveSpec;
+    this.cityPursuitStats.currentCarTelemetry = effectiveSpec.modTelemetry ?? null;
     this.cityPursuitStats.groundClearanceInches = effectiveSpec.groundClearanceInches ?? 5.3;
     this.cityPursuitStats.offRoadScore = effectiveSpec.offRoadScore ?? 38;
     this.cityPursuitStats.tireLife = Number(this.tireLife.toFixed(1));
@@ -5234,11 +5439,16 @@ export class PhysicsEngine {
     this.cityPursuitStats.unlockedTrimsByCar = { ...this.citySave.unlockedTrimsByCar };
     this.cityPursuitStats.activeTrimByCar = { ...this.citySave.activeTrimByCar };
     this.cityPursuitStats.customPaintByCar = { ...this.citySave.customPaintByCar };
+    this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
     this.cityPursuitStats.streetCash = this.citySave.streetCash;
     this.rwdTractionHooked = false;
     this.roadWheelSpinKmh = 0;
     this.roadSlipAngle = 0;
     this.roadTireSmokeIntensity = 0;
+    this.smoothedSteerInput = 0;
+    if (isSingleSpeedStreetCar(baseSpec.id) && this.playerGear > 1) {
+      this.playerGear = 1;
+    }
   }
 
   private clearAllCityRoadblocks() {
@@ -5340,14 +5550,569 @@ export class PhysicsEngine {
     return { success: true, message: `Unlocked ${trim.name}!` };
   }
 
-  public paintCityStreetCar(colorHex: string) {
-    if (!this.isCityMode) return;
+  public paintCityStreetCar(colorHex: string): { success: boolean; message: string } {
+    if (!this.isCityMode) return { success: false, message: 'Not in Metro City Mode' };
     const currentId = this.cityPursuitStats.currentStreetCar.id;
-    this.citySave.customPaintByCar[currentId] = colorHex;
+    const res = this.updateCarModAppearance(currentId, { bodyColorHex: colorHex });
+    if (res.success) {
+      this.cityPursuitStats.activeAlertBanner = `🎨 ${res.message.toUpperCase()} — ${this.cityPursuitStats.currentStreetCar.name.toUpperCase()}`;
+    } else {
+      this.cityPursuitStats.activeAlertBanner = `❌ ${res.message.toUpperCase()}`;
+    }
+    this.cityPursuitStats.activeAlertTimer = 3.0;
+    return res;
+  }
+
+  private getOrCreateCarModConfig(carId: string): CarModConfig {
+    if (!this.citySave.carModsByCar) this.citySave.carModsByCar = {};
+    const existing = this.citySave.carModsByCar[carId];
+    const normalized = existing ? normalizeCarModConfig(existing) : createDefaultCarModConfig();
+    this.citySave.carModsByCar[carId] = normalized;
+    return normalized;
+  }
+
+  public canModAtHomeGarage(): {
+    allowed: boolean;
+    reason: string;
+    houseName?: string;
+    garageSlots?: number;
+  } {
+    if (!this.isCityMode) {
+      return { allowed: false, reason: 'Only available in Metro City mode' };
+    }
+    const ownedIds = this.citySave.ownedHouseIds || [];
+    const ownedGarageHouses = CITY_HOUSES_CATALOG.filter(
+      (h) => ownedIds.includes(h.id) && h.garageSlots > 0
+    );
+    if (ownedGarageHouses.length === 0) {
+      return {
+        allowed: false,
+        reason: 'Own a house with a garage before modifying vehicles',
+      };
+    }
+    const px = this.playerPos.x;
+    const pz = this.playerPos.z;
+    for (const h of ownedGarageHouses) {
+      const dist = Math.hypot(h.x - px, h.z - pz);
+      if (dist <= 45) {
+        return {
+          allowed: true,
+          reason: `Inside ${h.name} Garage`,
+          houseName: h.name,
+          garageSlots: h.garageSlots,
+        };
+      }
+    }
+    return {
+      allowed: false,
+      reason: 'Mods can only be installed at your owned Home Garage',
+    };
+  }
+
+  public buyOrInstallCarPart(
+    carId: string,
+    category: PartCategoryKey,
+    tier: string,
+    skillOutcome?: { accuracyPct: number; grade: 'MASTER' | 'GOOD' | 'PASS' }
+  ): { success: boolean; message: string } {
+    if (!this.isCityMode) return { success: false, message: 'Not in Metro City Mode' };
+    const garageCheck = this.canModAtHomeGarage();
+    if (!garageCheck.allowed) {
+      soundEngine.playCrash(0.15);
+      return { success: false, message: garageCheck.reason };
+    }
+    const spec = CITY_STREET_CARS.find((c) => c.id === carId);
+    if (!spec) return { success: false, message: 'Vehicle not found' };
+    if (!this.citySave.ownedCarIds.includes(spec.id)) {
+      return { success: false, message: 'Purchase this vehicle first' };
+    }
+    const activeTrimId = this.citySave.activeTrimByCar?.[spec.id];
+    const activeTrim = (activeTrimId ? spec.trims.find((t) => t.id === activeTrimId) : undefined) || spec.trims[0];
+    const catMeta = MOD_PART_CATEGORIES.find((c) => c.key === category);
+    if (!catMeta) return { success: false, message: 'Invalid part category' };
+
+    const caps = getCarModCapabilities(spec, activeTrim);
+    const validOptions = getCategoryOptionsForCar(catMeta, spec, activeTrim);
+    const opt = validOptions.find((o) => o.tier === tier);
+    if (!opt) {
+      const lockMsg =
+        caps.optionLockReasons[`${category}:${tier}`] ||
+        caps.lockReasonByCategory[category] ||
+        'Part unavailable for this car & trim';
+      soundEngine.playCrash(0.15);
+      return { success: false, message: lockMsg };
+    }
+
+    const modCfg = this.getOrCreateCarModConfig(spec.id);
+    const partId = `${category}:${opt.tier}`;
+    const alreadyOwned = opt.tier === 'stock' || opt.price <= 0 || modCfg.ownedPartIds.includes(partId);
+    const isMaster = skillOutcome?.grade === 'MASTER';
+    const isGood = skillOutcome?.grade === 'GOOD';
+    const finalPrice = alreadyOwned
+      ? 0
+      : isMaster
+      ? Math.round(opt.price * 0.9)
+      : opt.price;
+
+    if (!alreadyOwned && this.citySave.streetCash < finalPrice) {
+      const needed = finalPrice - this.citySave.streetCash;
+      soundEngine.playCrash(0.15);
+      return { success: false, message: `Need $${needed.toLocaleString()} more Street Cash` };
+    }
+
+    if (!alreadyOwned) {
+      this.citySave.streetCash -= finalPrice;
+      modCfg.ownedPartIds = Array.from(new Set([...modCfg.ownedPartIds, partId]));
+    }
+    if (skillOutcome && opt.tier !== 'stock') {
+      const currentBonus = modCfg.installBonusPct ?? 0;
+      const earnedBonus = isMaster ? 5.0 : isGood ? 2.5 : 1.0;
+      modCfg.installBonusPct = Math.max(currentBonus, earnedBonus);
+    }
+    (modCfg.parts as unknown as Record<string, string>)[category] = opt.tier;
+    this.citySave.carModsByCar![spec.id] = normalizeCarModConfig(modCfg);
     saveMetroCitySave(this.citySave);
-    this.equipCityStreetCar(currentId);
-    this.cityPursuitStats.activeAlertBanner = `🎨 CUSTOM RESPRAY APPLIED TO ${this.cityPursuitStats.currentStreetCar.name.toUpperCase()}`;
-    this.cityPursuitStats.activeAlertTimer = 2.8;
+
+    if (this.citySave.selectedCarId === spec.id) {
+      this.equipCityStreetCar(spec.id);
+    } else {
+      this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
+      this.cityPursuitStats.streetCash = this.citySave.streetCash;
+    }
+
+    soundEngine.playStartLightBeep(true);
+    const verb = alreadyOwned
+      ? isMaster
+        ? 'Master Blueprint Installed'
+        : 'Installed'
+      : isMaster
+      ? `Master Install (-$${finalPrice.toLocaleString()}, 10% Skill Discount!)`
+      : `Installed (-$${finalPrice.toLocaleString()})`;
+    return { success: true, message: `${opt.label} · ${verb}` };
+  }
+
+  public applyMechanicCalibrationBonus(
+    carId: string,
+    accuracyPct: number
+  ): { success: boolean; message: string } {
+    if (!this.isCityMode) return { success: false, message: 'Not in Metro City Mode' };
+    const garageCheck = this.canModAtHomeGarage();
+    if (!garageCheck.allowed) {
+      soundEngine.playCrash(0.15);
+      return { success: false, message: garageCheck.reason };
+    }
+    const spec = CITY_STREET_CARS.find((c) => c.id === carId);
+    if (!spec || !this.citySave.ownedCarIds.includes(spec.id)) {
+      return { success: false, message: 'Vehicle not found in garage' };
+    }
+    const modCfg = this.getOrCreateCarModConfig(spec.id);
+    const earned = accuracyPct >= 93 ? 5.0 : accuracyPct >= 82 ? 3.0 : 1.5;
+    modCfg.installBonusPct = Math.max(modCfg.installBonusPct ?? 0, earned);
+    this.citySave.carModsByCar![spec.id] = normalizeCarModConfig(modCfg);
+    saveMetroCitySave(this.citySave);
+    if (this.citySave.selectedCarId === spec.id) {
+      this.equipCityStreetCar(spec.id, true);
+    } else {
+      this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
+    }
+    soundEngine.playStartLightBeep(true);
+    return {
+      success: true,
+      message: `Dyno calibrated (${Math.round(accuracyPct)}%) · +${modCfg.installBonusPct}% Blueprint Bonus`,
+    };
+  }
+
+  public chargeGarageMishapFee(amount: number = 150): void {
+    if (!this.isCityMode || amount <= 0) return;
+    if (this.citySave.streetCash <= 0) return;
+    const fee = Math.min(this.citySave.streetCash, Math.round(amount));
+    this.citySave.streetCash -= fee;
+    saveMetroCitySave(this.citySave);
+    this.cityPursuitStats.streetCash = this.citySave.streetCash;
+    soundEngine.playCrash(0.2);
+  }
+
+  private customerTicketSeq = 1;
+
+  private getPreferredOwnedGarageHouse(): CityHouseSpec | null {
+    const ownedIds = this.citySave.ownedHouseIds || [];
+    const garageHouses = CITY_HOUSES_CATALOG.filter(
+      (h) => ownedIds.includes(h.id) && h.garageSlots > 0
+    );
+    if (garageHouses.length === 0) return null;
+    // If player is currently standing near one of their garages, use that one first
+    for (const h of garageHouses) {
+      if (Math.hypot(h.x - this.playerPos.x, h.z - this.playerPos.z) <= 55) {
+        return h;
+      }
+    }
+    const active = garageHouses.find((h) => h.id === this.citySave.activeHomeId);
+    if (active) return active;
+    return [...garageHouses].sort((a, b) => b.garageSlots - a.garageSlots)[0] || null;
+  }
+
+  public toggleGarageMechanicJob(): { success: boolean; message: string; house?: CityHouseSpec } {
+    if (!this.isCityMode) return { success: false, message: 'Only available in Metro City mode' };
+    if (this.cityPursuitStats.isMechanicOnDuty) {
+      this.cityPursuitStats.isMechanicOnDuty = false;
+      this.cityPursuitStats.activeGarageCustomer = null;
+      this.cityPursuitStats.nextCustomerCooldownSec = 0;
+      soundEngine.playStartLightBeep(false);
+      this.cityPursuitStats.activeAlertBanner = '🔧 CLOCKED OUT OF HOME GARAGE MECHANIC SHIFT';
+      this.cityPursuitStats.activeAlertTimer = 3.2;
+      return { success: true, message: 'Clocked out of Home Garage Mechanic shift' };
+    }
+
+    const house = this.getPreferredOwnedGarageHouse();
+    if (!house) {
+      soundEngine.playCrash(0.15);
+      return {
+        success: false,
+        message: 'Buy a house with a garage in Real Estate before working as a Mechanic',
+      };
+    }
+
+    this.cityPursuitStats.isMechanicOnDuty = true;
+    const distToGarage = Math.hypot(house.x - this.playerPos.x, house.z - this.playerPos.z);
+    if (distToGarage > 50) {
+      this.setCityGpsTarget(house.x, house.z, `🔧 ${house.name} Garage`, '#f97316');
+    }
+    this.callNextGarageCustomer(true);
+    return {
+      success: true,
+      message: `Clocked in at ${house.name} Garage! Ready to service customers.`,
+      house,
+    };
+  }
+
+  public callNextGarageCustomer(_immediate: boolean = true): { success: boolean; message: string } {
+    if (!this.isCityMode) return { success: false, message: 'Not in Metro City mode' };
+    const house = this.getPreferredOwnedGarageHouse();
+    if (!house) {
+      return { success: false, message: 'Own a house with a garage first' };
+    }
+    if (!this.cityPursuitStats.isMechanicOnDuty) {
+      this.cityPursuitStats.isMechanicOnDuty = true;
+    }
+    const rank = getJobSkillRankInfo(this.citySave.jobSkillXp || 0);
+    this.customerTicketSeq += 1;
+    const ticket = generateCustomerJobTicket(
+      house,
+      rank.level,
+      Date.now() + this.customerTicketSeq * 37
+    );
+    this.cityPursuitStats.activeGarageCustomer = ticket;
+    this.cityPursuitStats.nextCustomerCooldownSec = 0;
+    soundEngine.playStartLightBeep(true);
+    this.cityPursuitStats.activeAlertBanner = `🧑‍🔧 NEW MECHANIC TICKET AT ${house.name.toUpperCase()}: ${ticket.customerName.toUpperCase()} (${ticket.carName.toUpperCase()})`;
+    this.cityPursuitStats.activeAlertTimer = 4.2;
+    return {
+      success: true,
+      message: `${ticket.customerName} requested service for a ${ticket.carName}`,
+    };
+  }
+
+  public revealCustomerDiagnosticClue(tool: DiagnosticClueTool): void {
+    const cust = this.cityPursuitStats.activeGarageCustomer;
+    if (!cust || !cust.requiresDiagnosis) return;
+    if (!cust.revealedClues.includes(tool)) {
+      cust.revealedClues = [...cust.revealedClues, tool];
+      this.cityPursuitStats.activeGarageCustomer = { ...cust };
+      soundEngine.playStartLightBeep(true);
+    }
+  }
+
+  public submitCustomerDiagnosis(optionId: string): { correct: boolean; message: string } {
+    const cust = this.cityPursuitStats.activeGarageCustomer;
+    if (!cust || !cust.diagnostic) {
+      return { correct: false, message: 'No active diagnostic ticket' };
+    }
+    if (cust.diagnosedCorrectly === true) {
+      return { correct: true, message: 'Diagnosis already confirmed' };
+    }
+    if (optionId === cust.diagnostic.correctOptionId) {
+      cust.diagnosedCorrectly = true;
+      this.cityPursuitStats.activeGarageCustomer = { ...cust };
+      soundEngine.playStartLightBeep(true);
+      const bonusNote =
+        cust.misdiagnoseCount === 0
+          ? `+$${cust.diagnosisBonusCash.toLocaleString()} First-Try Diagnostic Bonus locked!`
+          : 'Correct root cause identified!';
+      return { correct: true, message: `Spot-on diagnosis! ${bonusNote}` };
+    }
+
+    cust.misdiagnoseCount += 1;
+    const penalty = Math.min(Math.max(0, this.citySave.streetCash), 75);
+    if (penalty > 0) {
+      this.citySave.streetCash -= penalty;
+      saveMetroCitySave(this.citySave);
+      this.cityPursuitStats.streetCash = this.citySave.streetCash;
+    }
+    this.cityPursuitStats.activeGarageCustomer = { ...cust };
+    soundEngine.playCrash(0.18);
+    return {
+      correct: false,
+      message:
+        penalty > 0
+          ? `Misdiagnosis (-$${penalty} wasted teardown fee). Run the OBD-II, Audio, & Lift scans to verify!`
+          : 'Wrong fault call — inspect the OBD-II, Audio, & Lift clues carefully!',
+    };
+  }
+
+  public completeCustomerPartTask(
+    taskId: string,
+    skillOutcome?: { accuracyPct: number; grade: 'MASTER' | 'GOOD' | 'PASS' }
+  ): { success: boolean; message: string } {
+    const cust = this.cityPursuitStats.activeGarageCustomer;
+    if (!cust) return { success: false, message: 'No active customer car' };
+    if (cust.requiresDiagnosis && cust.diagnosedCorrectly !== true) {
+      return { success: false, message: 'Diagnose the root fault before repairing' };
+    }
+    const taskIdx = cust.tasks.findIndex((t) => t.id === taskId);
+    if (taskIdx < 0) return { success: false, message: 'Task not found' };
+    const task = cust.tasks[taskIdx];
+    const nextCfg = normalizeCarModConfig(cust.modConfig);
+    if (task.category && task.tier) {
+      (nextCfg.parts as unknown as Record<string, string>)[task.category] = task.tier;
+    }
+    const updatedTasks = cust.tasks.map((t, i) =>
+      i === taskIdx ? { ...t, completed: true, accuracyPct: skillOutcome?.accuracyPct ?? 90 } : t
+    );
+    this.cityPursuitStats.activeGarageCustomer = {
+      ...cust,
+      modConfig: nextCfg,
+      tasks: updatedTasks,
+    };
+    soundEngine.playStartLightBeep(true);
+    return {
+      success: true,
+      message: `${task.partLabel || task.label} installed on ${cust.customerName}'s ${cust.carName}!`,
+    };
+  }
+
+  public applyCustomerModVisualOrTuning(opts: {
+    appearancePatch?: Partial<CarModAppearance> & { bodyColorHex?: string };
+    tuningPatch?: Partial<CarModTuning>;
+  }): { success: boolean; message: string } {
+    const cust = this.cityPursuitStats.activeGarageCustomer;
+    if (!cust) return { success: false, message: 'No active customer car' };
+    const nextCfg = normalizeCarModConfig(cust.modConfig);
+    let nextPaint = cust.paintHex;
+
+    if (opts.appearancePatch) {
+      const { bodyColorHex, ...appRest } = opts.appearancePatch;
+      if (bodyColorHex) nextPaint = bodyColorHex;
+      nextCfg.appearance = { ...nextCfg.appearance, ...appRest };
+    }
+    if (opts.tuningPatch) {
+      nextCfg.tuning = { ...nextCfg.tuning, ...opts.tuningPatch };
+    }
+
+    // Auto-complete any matching appearance/tuning work-order items
+    const updatedTasks = cust.tasks.map((t) => {
+      if (t.completed) return t;
+      if (t.kind === 'appearance' && t.appearancePatch) {
+        const reqHex = t.appearancePatch.bodyColorHex;
+        const reqRim = t.appearancePatch.rimStyle;
+        const hexOk = !reqHex || nextPaint.toLowerCase() === reqHex.toLowerCase();
+        const rimOk = !reqRim || nextCfg.appearance.rimStyle === reqRim;
+        if (hexOk && rimOk) return { ...t, completed: true, accuracyPct: 100 };
+      }
+      if (t.kind === 'tuning' && t.tuningPatch) {
+        const rhOk =
+          t.tuningPatch.rideHeightOffsetIn === undefined ||
+          Math.abs(nextCfg.tuning.rideHeightOffsetIn - t.tuningPatch.rideHeightOffsetIn) <= 0.35;
+        const camOk =
+          t.tuningPatch.camberDeg === undefined ||
+          Math.abs(nextCfg.tuning.camberDeg - t.tuningPatch.camberDeg) <= 0.6;
+        if (rhOk && camOk) return { ...t, completed: true, accuracyPct: 100 };
+      }
+      return t;
+    });
+
+    this.cityPursuitStats.activeGarageCustomer = {
+      ...cust,
+      paintHex: nextPaint,
+      modConfig: nextCfg,
+      tasks: updatedTasks,
+    };
+    soundEngine.playStartLightBeep(true);
+    return { success: true, message: `Updated ${cust.customerName}'s ${cust.carName}` };
+  }
+
+  public finishCustomerJob(): { success: boolean; message: string; payout?: number } {
+    const cust = this.cityPursuitStats.activeGarageCustomer;
+    if (!cust) return { success: false, message: 'No active customer' };
+    if (cust.requiresDiagnosis && cust.diagnosedCorrectly !== true) {
+      return { success: false, message: 'Finish diagnosing the customer problem first' };
+    }
+    const incomplete = cust.tasks.filter((t) => !t.completed);
+    if (incomplete.length > 0) {
+      return { success: false, message: `${incomplete.length} checklist task(s) remaining` };
+    }
+
+    const partTasks = cust.tasks.filter((t) => typeof t.accuracyPct === 'number');
+    const avgAcc =
+      partTasks.length > 0
+        ? partTasks.reduce((s, t) => s + (t.accuracyPct || 80), 0) / partTasks.length
+        : 90;
+    const skillTip = Math.round((Math.max(0, avgAcc - 65) / 35) * cust.maxSkillBonusCash);
+    const diagBonus = cust.requiresDiagnosis
+      ? cust.misdiagnoseCount === 0
+        ? cust.diagnosisBonusCash
+        : Math.round(cust.diagnosisBonusCash * 0.45)
+      : 0;
+    const rank = getJobSkillRankInfo(this.citySave.jobSkillXp || 0);
+    const totalPayout = Math.round((cust.basePayoutCash + skillTip + diagBonus) * rank.payoutMultiplier);
+
+    this.citySave.streetCash += totalPayout;
+    this.citySave.totalEarnedCash = (this.citySave.totalEarnedCash || 0) + totalPayout;
+    this.citySave.totalJobsCompleted = (this.citySave.totalJobsCompleted || 0) + 1;
+    this.grantJobSkillXp(cust.xpReward);
+    saveMetroCitySave(this.citySave);
+
+    this.cityPursuitStats.streetCash = this.citySave.streetCash;
+    this.cityPursuitStats.totalJobsCompleted = this.citySave.totalJobsCompleted;
+    this.cityPursuitStats.mechanicJobsCompleted += 1;
+    this.cityPursuitStats.activeGarageCustomer = null;
+    this.cityPursuitStats.nextCustomerCooldownSec = 5.5;
+    soundEngine.playStartLightBeep(true);
+    this.awardStreetSkillBonus(
+      `🔧 ${cust.customerName.toUpperCase()} PAID (+${cust.xpReward} XP)`,
+      totalPayout
+    );
+    this.cityPursuitStats.activeAlertBanner = `💵 CUSTOMER PAID +$${totalPayout.toLocaleString()}! NEXT CUSTOMER EN ROUTE...`;
+    this.cityPursuitStats.activeAlertTimer = 4.2;
+
+    return {
+      success: true,
+      payout: totalPayout,
+      message: `${cust.customerName} paid +$${totalPayout.toLocaleString()} (+${cust.xpReward} XP)! Next customer arriving soon.`,
+    };
+  }
+
+  public updateCarModAppearance(
+    carId: string,
+    patch: Partial<CarModAppearance> & { bodyColorHex?: string }
+  ): { success: boolean; message: string } {
+    if (!this.isCityMode) return { success: false, message: 'Not in Metro City Mode' };
+    const garageCheck = this.canModAtHomeGarage();
+    if (!garageCheck.allowed) {
+      soundEngine.playCrash(0.15);
+      return { success: false, message: garageCheck.reason };
+    }
+    const spec = CITY_STREET_CARS.find((c) => c.id === carId);
+    if (!spec) return { success: false, message: 'Vehicle not found' };
+    if (!this.citySave.ownedCarIds.includes(spec.id)) {
+      return { success: false, message: 'Purchase this vehicle first' };
+    }
+    const modCfg = this.getOrCreateCarModConfig(spec.id);
+    const currentBodyColor = this.citySave.customPaintByCar[spec.id] || spec.defaultColor;
+    const evalCost = evaluateAppearancePatchCost(spec, modCfg, currentBodyColor, patch);
+
+    if (evalCost.isAlreadyEquipped) {
+      return { success: true, message: `${evalCost.label} already equipped` };
+    }
+
+    if (!evalCost.isOwnedOrFree && this.citySave.streetCash < evalCost.price) {
+      const needed = evalCost.price - this.citySave.streetCash;
+      soundEngine.playCrash(0.15);
+      return {
+        success: false,
+        message: `Need $${needed.toLocaleString()} more Street Cash for ${evalCost.label}`,
+      };
+    }
+
+    if (!evalCost.isOwnedOrFree && evalCost.price > 0) {
+      this.citySave.streetCash -= evalCost.price;
+    }
+    if (evalCost.cosmeticKey) {
+      modCfg.ownedCosmeticIds = Array.from(
+        new Set([...(modCfg.ownedCosmeticIds || []), evalCost.cosmeticKey])
+      );
+    }
+
+    const { bodyColorHex, ...appPatch } = patch;
+    if (typeof bodyColorHex === 'string' && bodyColorHex) {
+      this.citySave.customPaintByCar[spec.id] = bodyColorHex;
+    }
+    modCfg.appearance = {
+      ...modCfg.appearance,
+      ...appPatch,
+    };
+    this.citySave.carModsByCar![spec.id] = normalizeCarModConfig(modCfg);
+    saveMetroCitySave(this.citySave);
+    if (this.citySave.selectedCarId === spec.id) {
+      this.equipCityStreetCar(spec.id);
+    } else {
+      this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
+      this.cityPursuitStats.customPaintByCar = { ...this.citySave.customPaintByCar };
+      this.cityPursuitStats.streetCash = this.citySave.streetCash;
+    }
+
+    soundEngine.playStartLightBeep(true);
+    const suffix =
+      !evalCost.isOwnedOrFree && evalCost.price > 0
+        ? `Purchased (-$${evalCost.price.toLocaleString()})`
+        : 'Equipped';
+    return { success: true, message: `${evalCost.label} · ${suffix}` };
+  }
+
+  public updateCarModTuning(
+    carId: string,
+    tuningPatch: Partial<CarModTuning>,
+    skipVisualRebuild: boolean = false
+  ) {
+    if (!this.isCityMode) return;
+    if (!this.canModAtHomeGarage().allowed) return;
+    const spec = CITY_STREET_CARS.find((c) => c.id === carId);
+    if (!spec) return;
+    const activeTrimId = this.citySave.activeTrimByCar?.[spec.id];
+    const activeTrim = (activeTrimId ? spec.trims.find((t) => t.id === activeTrimId) : undefined) || spec.trims[0];
+    const modCfg = this.getOrCreateCarModConfig(spec.id);
+    const caps = getCarModCapabilities(spec, activeTrim, modCfg.parts);
+
+    const mergedTuning = {
+      ...modCfg.tuning,
+      ...tuningPatch,
+    };
+    mergedTuning.rideHeightOffsetIn = Math.max(
+      caps.rideHeightRange[0],
+      Math.min(caps.rideHeightRange[1], mergedTuning.rideHeightOffsetIn)
+    );
+    mergedTuning.camberDeg = Math.max(
+      caps.camberRange[0],
+      Math.min(caps.camberRange[1], mergedTuning.camberDeg)
+    );
+    mergedTuning.diffLockPct = caps.allowDiffLockTuning
+      ? Math.max(caps.diffLockRange[0], Math.min(caps.diffLockRange[1], mergedTuning.diffLockPct))
+      : Math.round((caps.diffLockRange[0] + caps.diffLockRange[1]) * 0.5);
+    modCfg.tuning = mergedTuning;
+    this.citySave.carModsByCar![spec.id] = normalizeCarModConfig(modCfg);
+    saveMetroCitySave(this.citySave);
+    if (this.citySave.selectedCarId === spec.id) {
+      this.equipCityStreetCar(spec.id, skipVisualRebuild);
+    } else {
+      this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
+    }
+  }
+
+  public resetCarModsToStock(carId: string) {
+    if (!this.isCityMode) return;
+    if (!this.canModAtHomeGarage().allowed) return;
+    const spec = CITY_STREET_CARS.find((c) => c.id === carId);
+    if (!spec) return;
+    const current = this.getOrCreateCarModConfig(spec.id);
+    const resetCfg = createDefaultCarModConfig();
+    resetCfg.ownedPartIds = [...current.ownedPartIds];
+    resetCfg.ownedCosmeticIds = [...(current.ownedCosmeticIds || [])];
+    this.citySave.carModsByCar![spec.id] = resetCfg;
+    saveMetroCitySave(this.citySave);
+    if (this.citySave.selectedCarId === spec.id) {
+      this.equipCityStreetCar(spec.id);
+    } else {
+      this.cityPursuitStats.carModsByCar = { ...(this.citySave.carModsByCar || {}) };
+    }
   }
 
   public startCityMission(missionId: string) {
@@ -6154,7 +6919,7 @@ export class PhysicsEngine {
         this.playerPos.set(spec.x, 0.33, spec.z);
         this.playerHeading = spec.spawnHeading;
         this.playerSpeedKmh = 0;
-        this.cityPursuitStats.activeAlertBanner = `🏡 ARRIVED AT YOUR ${spec.name.toUpperCase()} (${spec.garageSlots}-CAR GARAGE)`;
+        this.cityPursuitStats.activeAlertBanner = `🏡 ARRIVED AT YOUR ${spec.name.toUpperCase()} (${spec.garageSlots > 0 ? `${spec.garageSlots}-CAR GARAGE` : 'STREET PARKING · NO GARAGE'})`;
       } else {
         this.cityPursuitStats.activeAlertBanner = `🏡 SET ${spec.name.toUpperCase()} AS ACTIVE HOME (LOSE COPS TO FAST-TRAVEL)`;
       }
@@ -6695,6 +7460,18 @@ export class PhysicsEngine {
     const cleanId = idOrHouseId.startsWith('house_rob_')
       ? idOrHouseId.slice('house_rob_'.length)
       : idOrHouseId;
+    const catalogHouse = CITY_HOUSES_CATALOG.find((h) => h.id === cleanId);
+    if (catalogHouse && catalogHouse.garageSlots <= 0) {
+      return {
+        wallColorHex: '#9f1239',
+        roofColorHex: '#1e293b',
+        style: 'townhouse',
+        stories: 2,
+        hasGarage: false,
+        hasPool: false,
+        hasBasement: true,
+      };
+    }
     if (cleanId.startsWith('suburban_')) {
       const idx = Number(cleanId.slice('suburban_'.length));
       return Number.isFinite(idx) ? this.track.suburbanHouses?.[idx]?.exteriorProfile : undefined;
@@ -6966,13 +7743,20 @@ export class PhysicsEngine {
       const house = CITY_HOUSES_CATALOG.find((h) => h.id === houseId);
       if (!house) return;
       const dist = Math.hypot(house.x - this.playerPos.x, house.z - this.playerPos.z);
-      if (dist > 40) {
+      if (dist > 32) {
         this.setCityGpsTarget(house.x, house.z, `🏡 ${house.name}`, house.badgeColor);
+        return;
+      }
+      if (Math.abs(this.playerSpeedKmh) > 2.5) {
+        soundEngine.playCrash(0.15);
+        this.cityPursuitStats.activeAlertBanner = `🅿️ PARK YOUR CAR FIRST (0 MPH) BEFORE GOING INSIDE YOUR HOUSE & GARAGE!`;
+        this.cityPursuitStats.activeAlertTimer = 3.5;
         return;
       }
 
       this.activeRobberyState = null;
       this.playerSpeedKmh = 0;
+      this.cityPursuitStats.isPlayerParked = true;
       this.isMinigamePaused = true;
       this.cityPursuitStats.activeBankMinigameTarget = {
         id: house.id,
@@ -6983,6 +7767,8 @@ export class PhysicsEngine {
         icon: house.icon || '🏡',
         mode: 'explore',
         isOwnedHouse: true,
+        garageSlots: house.garageSlots,
+        hasGarage: house.garageSlots > 0,
         exteriorProfile: this.getHouseExteriorProfile(house.id, house.x, house.z),
       };
       soundEngine.playStartLightBeep(false);
@@ -7637,7 +8423,8 @@ export class PhysicsEngine {
       }
     }
 
-    // 0d. Check Proximity to Buyable Houses / Real Estate Properties
+    // 0d. Check Proximity to Buyable Houses / Real Estate Properties & Track Parked State
+    this.cityPursuitStats.isPlayerParked = Math.abs(this.playerSpeedKmh) <= 2.5;
     let closestHouse: CityHouseSpec | null = null;
     let closestHouseDist = 24.0;
     for (let i = 0; i < CITY_HOUSES_CATALOG.length; i++) {
@@ -7656,6 +8443,8 @@ export class PhysicsEngine {
         icon: closestHouse.icon,
         price: closestHouse.price,
         isOwned: (this.citySave.ownedHouseIds || []).includes(closestHouse.id),
+        garageSlots: closestHouse.garageSlots,
+        hasGarage: closestHouse.garageSlots > 0,
         passiveIncomePerMin: closestHouse.passiveIncomePerMin,
         distMeters: Math.round(closestHouseDist),
         robPayoutCash: this.computeHouseRobPayout(closestHouse),
@@ -7689,6 +8478,8 @@ export class PhysicsEngine {
           icon: '🏠',
           price: 0,
           isOwned: false,
+          garageSlots: bestSub.exteriorProfile?.hasGarage ? 2 : 0,
+          hasGarage: Boolean(bestSub.exteriorProfile?.hasGarage),
           passiveIncomePerMin: 0,
           distMeters: Math.round(bestSubDist),
           robPayoutCash: this.computeSuburbanHousePayout(bestSubIdx, bestSub.address),
@@ -7749,6 +8540,29 @@ export class PhysicsEngine {
             brandColor: '#f59e0b',
             distMeters: Math.round(closestSvcDist),
             cost: this.citySave.streetCash >= closestSvc.serviceCost ? closestSvc.serviceCost : 0,
+          }
+        : null;
+    }
+
+    // 0f1b. Check Proximity to Mechanic & Dyno Tuning Shops
+    {
+      let closestMech: (typeof CITY_MECHANIC_SHOPS)[number] | null = null;
+      let closestMechDist = 24.0;
+      for (let i = 0; i < CITY_MECHANIC_SHOPS.length; i++) {
+        const ms = CITY_MECHANIC_SHOPS[i];
+        const d = Math.hypot(ms.x - this.playerPos.x, ms.z - this.playerPos.z);
+        if (d < closestMechDist) {
+          closestMechDist = d;
+          closestMech = ms;
+        }
+      }
+      this.cityPursuitStats.nearbyMechanicPrompt = closestMech
+        ? {
+            id: closestMech.id,
+            name: closestMech.name,
+            brand: closestMech.brand,
+            streetLocation: closestMech.streetLocation,
+            distMeters: Math.round(closestMechDist),
           }
         : null;
     }
@@ -7865,6 +8679,17 @@ export class PhysicsEngine {
             maxSkillBonus: matchedJob.maxSkillBonus,
           }
         : null;
+    }
+
+    // 0g3. Home Garage Mechanic Career: Customer Queue Progression
+    if (this.cityPursuitStats.isMechanicOnDuty && !this.cityPursuitStats.activeGarageCustomer) {
+      this.cityPursuitStats.nextCustomerCooldownSec = Math.max(
+        0,
+        this.cityPursuitStats.nextCustomerCooldownSec - dt
+      );
+      if (this.cityPursuitStats.nextCustomerCooldownSec <= 0) {
+        this.callNextGarageCustomer(true);
+      }
     }
 
     // 0h. Highway & Blvd Speed Camera Flyby Cash Bonuses

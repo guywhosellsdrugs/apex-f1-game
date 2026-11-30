@@ -13,7 +13,6 @@ import {
   simulatePlayerMatchInSeason,
   startNextSportsSeason,
   setBasketballSeasonPosition,
-  setFootballSeasonPosition,
   generateTeamRoster,
   generateFootballRoster,
   getMyPlayerProgression,
@@ -21,8 +20,6 @@ import {
   flushSportsSeasonsStorage,
   BBALL_POSITIONS,
   BBALL_POSITION_PROFILES,
-  FB_POSITIONS,
-  FB_POSITION_PROFILES,
   BballPosition,
   FbPosition,
   BballRosterPlayer,
@@ -471,7 +468,6 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
   const [bballSeason, setBballSeason] = useState<SportsSeasonState>(() => getSportsSeason('basketball'));
   const [footballSeason, setFootballSeason] = useState<SportsSeasonState>(() => getSportsSeason('football'));
   const [bballPosition, setBballPosition] = useState<BballPosition>(() => getSportsSeason('basketball').playerPosition || 'PG');
-  const [fbPosition, setFbPosition] = useState<FbPosition>(() => getSportsSeason('football').fbPlayerPosition || 'QB');
   const [seasonHubTab, setSeasonHubTab] = useState<'standings' | 'rosters' | 'myplayer'>('standings');
   const [selectedRosterTeamId, setSelectedRosterTeamId] = useState<string>('player');
   const [lastMyPlayerGain, setLastMyPlayerGain] = useState<MyPlayerLastGain | null>(null);
@@ -1284,19 +1280,17 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
     const fbSeasonPlayable = Boolean(
       isFootballSeason && liveFbSeason && (liveFbSeason.phase === 'regular' || liveFbSeason.phase === 'playoffs')
     );
-    const activeFbPos: FbPosition =
-      isFootballSeason && liveFbSeason?.fbPlayerPosition ? liveFbSeason.fbPlayerPosition : fbPosition;
     const liveFbMp = liveFbSeason?.myPlayer || getMyPlayerProgression('football');
     const fbPlayerRosterSource: FbRosterPlayer[] = (() => {
       const base = liveFbSeason?.teams.find((t) => t.id === 'player')?.fbRoster;
       if (
         base &&
         base.length === 5 &&
-        base.some((r) => r.isUser && r.position === activeFbPos && r.ovr === liveFbMp.ovr)
+        base.some((r) => r.isUser && r.ovr === liveFbMp.ovr)
       ) {
         return base;
       }
-      return generateFootballRoster('player', 81, activeFbPos, liveFbMp);
+      return generateFootballRoster('player', 81, liveFbMp);
     })();
     const fbCpuRosterSource: FbRosterPlayer[] = (() => {
       if (fbSeasonMatch?.opponentFbRoster && fbSeasonMatch.opponentFbRoster.length === 5) {
@@ -1312,7 +1306,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
     const pLB = fbPlayerRosterSource.find((r) => r.position === 'LB') || fbPlayerRosterSource[3];
     const pCB = fbPlayerRosterSource.find((r) => r.position === 'CB') || fbPlayerRosterSource[4];
     const myFbProfile =
-      fbPlayerRosterSource.find((r) => r.isUser || r.position === activeFbPos) || fbPlayerRosterSource[0];
+      fbPlayerRosterSource.find((r) => r.isUser) || fbPlayerRosterSource[0];
     const cQB = fbCpuRosterSource.find((r) => r.position === 'QB') || fbCpuRosterSource[0];
     const cRB = fbCpuRosterSource.find((r) => r.position === 'RB') || fbCpuRosterSource[1];
     const cWR = fbCpuRosterSource.find((r) => r.position === 'WR') || fbCpuRosterSource[2];
@@ -1343,7 +1337,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
         name: r.name,
         pos: r.position,
         team: 'player' as const,
-        isUser: Boolean(r.isUser || r.position === activeFbPos),
+        isUser: Boolean(r.isUser),
         passYds: 0,
         passTd: 0,
         ints: 0,
@@ -1449,7 +1443,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
         ? `ROUND ${footballTourneyRound.round}/3 vs ${footballTourneyRound.opponent} · [SPACE] Snap · [←/→] Audible!`
         : isFootballSeason && fbSeasonMatch
         ? `S${liveFbSeason?.seasonNumber} ${fbSeasonMatch.roundLabel} vs #${fbSeasonMatch.opponentSeed} ${fbSeasonMatch.opponentName} · [SPACE] Snap!`
-        : `MYPLAYER ${activeFbPos} (${myFbProfile.ovr} OVR) · [SPACE] Snap · [←/→] Audible Play!`,
+        : `MYPLAYER (${myFbProfile.ovr} OVR) · [SPACE] Snap · [←/→] Audible Play!`,
       finished: isFootballSeason && !fbSeasonPlayable,
     };
 
@@ -1463,7 +1457,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
         const hurry: FootballPlayType[] = ['verts', 'pa_post', 'double_corner', 'out_and_up', 'flood'];
         return hurry[Math.floor(Math.random() * hurry.length)];
       }
-      if (ydsToGo <= 4 || (activeFbPos === 'RB' && Math.random() < 0.42)) {
+      if (ydsToGo <= 4) {
         const shortYds: FootballPlayType[] = ['sweep', 'inside_dive', 'texas_angle', 'slant', 'screen_wr'];
         return shortYds[Math.floor(Math.random() * shortYds.length)];
       }
@@ -2393,22 +2387,22 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
         const fbStartTime = isFootballTourney || isFootballSeason ? 90 : 100;
         if (fb.finished && !myPlayerGrowthRecorded && (fb.timeLeft < fbStartTime - 0.5 || fb.scorePlayer > 0 || fb.scoreCpu > 0)) {
           myPlayerGrowthRecorded = true;
-          const myStat = fbMatchStats.find((r) => r.team === 'player' && r.pos === activeFbPos);
-          const teamPassYds = fbMatchStats.filter((r) => r.team === 'player').reduce((s, r) => s + r.passYds, 0);
+          const myTeamRows = fbMatchStats.filter((r) => r.team === 'player');
+          const sumStat = (fn: (r: FbMatchStatRow) => number) => myTeamRows.reduce((s, r) => s + fn(r), 0);
           const res = recordMyPlayerPerformance('football', {
             won,
             pointDiff: fb.scorePlayer - fb.scoreCpu,
-            passYds: myStat?.passYds || Math.round(teamPassYds * 0.35),
-            passTd: myStat?.passTd || 0,
-            ints: myStat?.ints || 0,
-            rushYds: myStat?.rushYds || 0,
-            rushTd: myStat?.rushTd || 0,
-            rec: myStat?.rec || 0,
-            recYds: myStat?.recYds || 0,
-            recTd: myStat?.recTd || 0,
-            tackles: myStat?.tackles || 0,
-            sacks: myStat?.sacks || 0,
-            defInt: myStat?.defInt || 0,
+            passYds: sumStat((r) => r.passYds),
+            passTd: sumStat((r) => r.passTd),
+            ints: sumStat((r) => r.ints),
+            rushYds: sumStat((r) => r.rushYds),
+            rushTd: sumStat((r) => r.rushTd),
+            rec: sumStat((r) => r.rec),
+            recYds: sumStat((r) => r.recYds),
+            recTd: sumStat((r) => r.recTd),
+            tackles: sumStat((r) => r.tackles),
+            sacks: sumStat((r) => r.sacks),
+            defInt: sumStat((r) => r.defInt),
             tds: fb.tds,
           });
           setFootballSeason(res.season);
@@ -2432,7 +2426,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
             ? `🏆 RETRO GRIDIRON TOURNEY · RD ${footballTourneyRound.round}/3 vs ${footballTourneyRound.opponent}`
             : isFootballSeason && fbSeasonMatch
             ? `🏟️ SEASON ${liveFbSeason?.seasonNumber} · ${fbSeasonMatch.roundLabel} vs #${fbSeasonMatch.opponentSeed} ${fbSeasonMatch.opponentName}`
-            : `${venueRef.current.name} · ${activeFbPos} (${myFbProfile.ovr} OVR)`,
+            : `${venueRef.current.name} · ${myFbProfile.ovr} OVR`,
           scoreLeftLabel: isFootballSeason && fbSeasonMatch ? `YOU (#${fbSeasonMatch.playerSeed})` : 'YOU',
           scoreLeftValue: String(fb.scorePlayer),
           scoreRightLabel: isFootballTourney
@@ -2446,9 +2440,9 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
           statusLine: fb.statusText,
           actionHint:
             fb.possession === 'cpu'
-              ? `PLAY DEFENSE (${activeFbPos} #${myFbProfile.jersey})! Arrow Keys Cover/Blitz · [SPACE] Dive Tackle / Pick!`
+              ? `PLAY DEFENSE (#${myFbProfile.jersey})! Arrow Keys Cover/Blitz · [SPACE] Dive Tackle / Pick!`
               : fb.phase === 'huddle'
-              ? `MYPLAYER ${activeFbPos} (${myFbProfile.ovr}/${myFbProfile.potential ?? 94}) · [SPACE] Snap · [←/→] Audible!`
+              ? `MYPLAYER (${myFbProfile.ovr}/${myFbProfile.potential ?? 94}) · [SPACE] Snap · [←/→] Audible!`
               : fb.phase === 'live_pass' && fb.carrierId === 'qb'
               ? 'Arrows Scramble · [1] Pass WR1 · [2] Pass WR2 · [3] RB · [SPACE] Spin/Throw!'
               : 'Arrow Keys Sprint RIGHT · Press [SPACE] Spin Move!',
@@ -2459,7 +2453,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
             ? `🏈 TOURNAMENT RD ${footballTourneyRound.round} (${fb.scorePlayer}-${fb.scoreCpu}): +$${cash.toLocaleString()}`
             : isFootballSeason && fbSeasonMatch
             ? `🏟️ S${liveFbSeason?.seasonNumber} ${fbSeasonMatch.roundLabel} vs ${fbSeasonMatch.opponentName} (${fb.scorePlayer}-${fb.scoreCpu}): +$${cash.toLocaleString()}`
-            : `🏈 RETRO GRIDIRON (${activeFbPos}): ${fb.scorePlayer}-${fb.scoreCpu} (${fb.tds} TDs) · +$${cash.toLocaleString()}`,
+            : `🏈 RETRO GRIDIRON: ${fb.scorePlayer}-${fb.scoreCpu} (${fb.tds} TDs) · +$${cash.toLocaleString()}`,
           tournamentRound: isFootballTourney ? footballTourneyRound.round : undefined,
           tournamentTitle: isFootballTourney ? footballTourneyRound.opponent : undefined,
         });
@@ -6724,7 +6718,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
                     addFbStat(fb.possession, rushPos, (r) => { r.rushYds += gainYds; });
                   }
                   const defStatPos: FbPosition =
-                    def.id === 'user_def' ? myFbProfile.position : def.role === 'cb' ? 'CB' : 'LB';
+                    def.id === 'user_def' ? 'LB' : def.role === 'cb' ? 'CB' : 'LB';
                   addFbStat(defTeam, defStatPos, (r) => {
                     r.tackles += 1;
                     if (wasBehindLos && !fbPlayWasPass && carrier.role === 'qb') r.sacks += 1;
@@ -6831,7 +6825,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
                   const catchOdds = clamp((fb.diveTimer > 0 ? 0.48 : 0.28) + covBonus, 0.22, 0.78);
                   if (Math.random() < catchOdds) {
                     addFbStat('cpu', 'QB', (r) => { r.ints += 1; });
-                    addFbStat('player', myFbProfile.position, (r) => { r.defInt += 1; });
+                    addFbStat('player', 'CB', (r) => { r.defInt += 1; });
                     fb.possession = 'player';
                     fb.losYard = clamp(xToYard(fb.ballX), 5, 95);
                     fb.down = 1;
@@ -7279,15 +7273,9 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
         // Y-Sorted Pixel Football Players (Helmets + Shoulder Pads + Spin-Juke / Dive Tackle!)
         const sortedFb = [...fb.entities].sort((a, b) => a.y - b.y);
         for (const ent of sortedFb) {
-          const isMyOffSlot =
-            fb.possession === 'player' &&
-            ((activeFbPos === 'QB' && ent.id === 'qb') ||
-              (activeFbPos === 'RB' && ent.id === 'rb') ||
-              (activeFbPos === 'WR' && ent.id === 'wr1'));
           const isActiveUser =
             (fb.possession === 'player' && ent.id === fb.carrierId && fb.phase !== 'ball_in_air') ||
-            (fb.possession === 'cpu' && ent.id === 'user_def') ||
-            isMyOffSlot;
+            (fb.possession === 'cpu' && ent.id === 'user_def');
           const pal = pickAthletePalette(ent.id.length * 3 + Math.round(ent.speed));
           drawRetroPixelAthlete(ctx, {
             x: ent.x,
@@ -8921,7 +8909,6 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
     baseballMode,
     baseballRoundIdx,
     footballMode,
-    fbPosition,
     footballRoundIdx,
     soccerMode,
     soccerTeamSize,
@@ -8989,30 +8976,20 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
         setBballPosition(next.playerPosition || 'PG');
       } else {
         setFootballSeason(next);
-        setFbPosition(next.fbPlayerPosition || 'QB');
       }
       setShowSeasonModal(false);
       setGameKey((k) => k + 1);
     };
 
     const activePos: BballPosition = seasonState.playerPosition || bballPosition;
-    const activeFbPosHub: FbPosition = seasonState.fbPlayerPosition || fbPosition;
     const posLocked = Boolean(seasonState.positionLocked);
     const activePosProf = BBALL_POSITION_PROFILES[activePos];
-    const activeFbProf = FB_POSITION_PROFILES[activeFbPosHub];
 
     const handleSelectSeasonPos = (pos: BballPosition, lockNow: boolean) => {
       if (posLocked) return;
       const updated = setBasketballSeasonPosition(pos, lockNow);
       setBballSeason(updated);
       setBballPosition(updated.playerPosition || pos);
-    };
-
-    const handleSelectFbSeasonPos = (pos: FbPosition, lockNow: boolean) => {
-      if (posLocked) return;
-      const updated = setFootballSeasonPosition(pos, lockNow);
-      setFootballSeason(updated);
-      setFbPosition(updated.fbPlayerPosition || pos);
     };
 
     if (sportKey === 'basketball') {
@@ -9579,11 +9556,7 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
               🏈 METRO GRIDIRON LEAGUE ({seasonState.teams.length} TEAMS) · SEASON #{seasonState.seasonNumber}
             </div>
             <div className="text-[11px] text-zinc-400">
-              Your Pos:{' '}
-              <span className="text-sky-300 font-black">
-                {activeFbPosHub} ({posLocked ? '🔒 Locked' : 'Unlocked'})
-              </span>{' '}
-              · Seed #{playerSeed}/{seasonState.teams.length} · Top {playoffCut} Make Playoffs · Titles:{' '}
+              Seed #{playerSeed}/{seasonState.teams.length} · Top {playoffCut} Make Playoffs · Titles:{' '}
               {seasonState.championshipsWon}
             </div>
           </div>
@@ -9605,68 +9578,9 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
                 onClick={handleNewSeason}
                 className="px-3 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-black text-[10px] font-black uppercase cursor-pointer"
               >
-                ▶ Start Season #{seasonState.seasonNumber + 1} (Unlocks Position)
+                ▶ Start Season #{seasonState.seasonNumber + 1}
               </button>
             )}
-          </div>
-        </div>
-
-        {/* FOOTBALL POSITION PICKER / SEASON LOCK STRIP */}
-        <div className="mb-2.5 rounded-lg border border-sky-400/35 bg-zinc-900/80 p-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-            <div className="text-[10px] font-black text-sky-300 uppercase tracking-wider">
-              {posLocked
-                ? `🔒 Position Locked: ${activeFbPosHub} (${activeFbProf.title}) — Unlocks after Season #${seasonState.seasonNumber}`
-                : `Choose Position for Season #${seasonState.seasonNumber} (Switching resets MyPlayer back to 66 OVR)`}
-            </div>
-            {!posLocked && (
-              <button
-                type="button"
-                onClick={() => handleSelectFbSeasonPos(activeFbPosHub, true)}
-                className="px-2.5 py-1 rounded bg-sky-400 hover:bg-sky-300 text-black text-[10px] font-black uppercase cursor-pointer"
-              >
-                🔒 Lock In {activeFbPosHub} for Season
-              </button>
-            )}
-          </div>
-          <div className="grid grid-cols-5 gap-1.5 mb-2">
-            {FB_POSITIONS.map((pos) => {
-              const prof = FB_POSITION_PROFILES[pos];
-              const isSel = activeFbPosHub === pos;
-              return (
-                <button
-                  key={pos}
-                  type="button"
-                  disabled={posLocked}
-                  onClick={() => handleSelectFbSeasonPos(pos, false)}
-                  className={`px-2 py-1.5 rounded text-left border transition ${
-                    isSel
-                      ? 'bg-sky-500/25 border-sky-300 text-white'
-                      : posLocked
-                      ? 'bg-zinc-900/40 border-white/5 text-zinc-600 cursor-not-allowed'
-                      : 'bg-zinc-950/70 border-white/10 text-zinc-300 hover:border-sky-400/50 cursor-pointer'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] font-black">
-                    <span>{pos}</span>
-                    <span className="text-[9px] text-amber-300">
-                      SPD {prof.speed} · {pos === 'QB' ? `ACC ${prof.throwAcc}` : pos === 'LB' ? `TKL ${prof.tackle}` : pos === 'CB' ? `COV ${prof.coverage}` : `CTH ${prof.catchStat}`}
-                    </span>
-                  </div>
-                  <div className="text-[9px] text-zinc-400 truncate">{prof.archetype}</div>
-                </button>
-              );
-            })}
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[10px]">
-            <div className="text-emerald-300">
-              <span className="font-black uppercase">Advantages: </span>
-              {activeFbProf.advantages.join(' · ')}
-            </div>
-            <div className="text-rose-300">
-              <span className="font-black uppercase">Disadvantages: </span>
-              {activeFbProf.disadvantages.join(' · ')}
-            </div>
           </div>
         </div>
 
@@ -9990,14 +9904,14 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="text-sm font-black text-emerald-300">
-                    #{activeFbProf.jersey} YOU · {activeFbPosHub} ({activeFbProf.title})
+                    #12 YOU · TWO-WAY FRANCHISE STAR
                   </div>
                   <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 text-amber-300 font-black text-[11px]">
                     {mp.ovr} OVR / {mp.potential} POT
                   </span>
                 </div>
                 <div className="text-[11px] text-zinc-400 mb-2">
-                  {activeFbProf.archetype} · {mp.gamesPlayed} Career Games · Play well to reach {mp.potential} Potential
+                  All-Around Playmaker · {mp.gamesPlayed} Career Games · Play well to reach {mp.potential} Potential
                 </div>
                 <div className="rounded bg-black/50 border border-white/10 p-2 mb-2.5">
                   <div className="flex justify-between text-[10px] font-bold mb-1">
@@ -10010,18 +9924,6 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
                   {mp.lastGain && (
                     <div className="text-[10px] text-emerald-300 font-bold mt-1.5">{mp.lastGain.summary}</div>
                   )}
-                </div>
-                <div className="space-y-1 text-[11px] mb-2">
-                  <div className="text-emerald-300 font-bold">Strengths:</div>
-                  {activeFbProf.advantages.map((a) => (
-                    <div key={a} className="text-zinc-200">+ {a}</div>
-                  ))}
-                </div>
-                <div className="space-y-1 text-[11px]">
-                  <div className="text-rose-300 font-bold">Weaknesses:</div>
-                  {activeFbProf.disadvantages.map((d) => (
-                    <div key={d} className="text-zinc-300">- {d}</div>
-                  ))}
                 </div>
               </div>
               <div className="space-y-2.5">
@@ -10704,49 +10606,9 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1">
-                <span className="text-[10px] text-zinc-400 font-bold">
-                  {footballSeason.positionLocked ? '🔒 POS:' : 'POS:'}
-                </span>
-                {FB_POSITIONS.map((pos) => {
-                  const lockedHere = Boolean(footballSeason.positionLocked);
-                  const activeFbBar =
-                    footballMode === 'season' && footballSeason.fbPlayerPosition
-                      ? footballSeason.fbPlayerPosition
-                      : fbPosition;
-                  const isSel = activeFbBar === pos;
-                  return (
-                    <button
-                      key={pos}
-                      type="button"
-                      disabled={lockedHere && !isSel}
-                      title={
-                        lockedHere
-                          ? 'Position locked until season ends'
-                          : `${FB_POSITION_PROFILES[pos].title} (Switching resets OVR to 66): ${FB_POSITION_PROFILES[pos].advantages[0]}`
-                      }
-                      onClick={() => {
-                        if (lockedHere) return;
-                        const updated = setFootballSeasonPosition(pos, false);
-                        setFootballSeason(updated);
-                        setFbPosition(updated.fbPlayerPosition || pos);
-                      }}
-                      className={`px-1.5 py-1 rounded text-[10px] font-black uppercase ${
-                        isSel
-                          ? 'bg-sky-400 text-black'
-                          : lockedHere
-                          ? 'bg-zinc-900 text-zinc-600 cursor-not-allowed'
-                          : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 cursor-pointer'
-                      }`}
-                    >
-                      {pos}
-                    </button>
-                  );
-                })}
-                <span className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-black">
-                  OVR {footballSeason.myPlayer?.ovr ?? 66}/{footballSeason.myPlayer?.potential ?? 94}
-                </span>
-              </div>
+              <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-black">
+                OVR {footballSeason.myPlayer?.ovr ?? 66}/{footballSeason.myPlayer?.potential ?? 94}
+              </span>
 
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
@@ -11316,7 +11178,6 @@ export const SportsMinigame: React.FC<SportsMinigameProps> = ({
                             setBballPosition(next.playerPosition || 'PG');
                           } else {
                             setFootballSeason(next);
-                            setFbPosition(next.fbPlayerPosition || 'QB');
                           }
                           setGameKey((k) => k + 1);
                         }}

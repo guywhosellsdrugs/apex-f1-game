@@ -3396,14 +3396,14 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                       <div className="bg-neutral-900 border border-sky-500/35 rounded-xl p-4 flex flex-col justify-between gap-3">
                         <div>
                           <div className="flex items-center gap-2 text-xs font-mono text-sky-400">
-                            <span>Metro City Sandbox</span>
+                            <span>Metro City: Street Underground</span>
                             <span>·</span>
                             <span className="font-bold text-white">
-                              City Driving, Traffic Lights & Police Pursuit
+                              Maryland Open World, Car Modding &amp; Police Pursuits
                             </span>
                           </div>
                           <p className="text-xs text-neutral-300 mt-1 leading-relaxed">
-                            Cruise or blast through a <strong className="text-sky-300">7×7 Downtown City Street Grid</strong> with <strong className="text-emerald-300">49 active Red/Yellow/Green traffic light intersections</strong> and <strong className="text-amber-300">28 civilian traffic cars</strong> that obey signals. Run a red light or crash into traffic and <strong className="text-red-400">Metro Police Interceptors</strong> will activate their sirens and chase you (<strong className="text-amber-300">★ 1–5 Wanted Heat</strong>)!
+                            Roam <strong className="text-sky-300">Downtown Baltimore, I-270, MD-355 &amp; Gaithersburg</strong> with <strong className="text-emerald-300">120+ traffic vehicles &amp; live Maryland weather</strong>. Buy houses with private garages to <strong className="text-orange-300">mod &amp; tune {CITY_STREET_CARS.length}+ real cars</strong>, work as a <strong className="text-amber-300">Home Garage Mechanic</strong> diagnosing customer cars, pull off heists, or outrun <strong className="text-red-400">MCPD pursuits</strong>!
                           </p>
                         </div>
                         <button
@@ -7647,10 +7647,10 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                       </span>
                     </div>
                     <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white">
-                      🌆 METRO CITY: <span className="text-sky-400">STREET UNDERGROUND</span>
+                      🌆 METRO CITY: <span className="text-sky-400">BALTIMORE TO GAITHERSBURG</span>
                     </h1>
                     <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                      Explore a dense downtown metropolis packed with towering 3-tier supertall skyscrapers, 49 working traffic light intersections, civilian traffic, and MCPD Police Interceptors. Complete street contracts to earn <strong className="text-emerald-400">Street Cash ($)</strong>, build your <strong className="text-amber-300">{CITY_STREET_CARS.length}-Car Street Garage</strong> with upgradable Trim Levels, and outrun police pursuits!
+                      Cruise a live-weather Maryland corridor linking Downtown Baltimore and Gaithersburg across I-270 &amp; MD-355. Collect <strong className="text-amber-300">{CITY_STREET_CARS.length}+ real-world cars</strong>, buy homes with private garages to build and tune your fleet inside, clock in as a <strong className="text-orange-300">Home Garage Mechanic</strong> to diagnose and repair customer rides, earn <strong className="text-emerald-400">Street Cash ($)</strong> through jobs or heists, and evade MCPD line-of-sight pursuits!
                     </p>
                   </div>
 

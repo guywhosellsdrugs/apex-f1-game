@@ -40,6 +40,7 @@
         "customPaintByCar": { "type": "object" },
         "unlockedTrimsByCar": { "type": "object" },
         "activeTrimByCar": { "type": "object" },
+        "carModsByCar": { "type": "object" },
         "completedMissions": { "type": "number" },
         "completedMissionIds": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
         "totalEarnedCash": { "type": "number" },

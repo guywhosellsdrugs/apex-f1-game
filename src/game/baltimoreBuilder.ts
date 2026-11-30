@@ -691,6 +691,50 @@ export function buildBaltimoreDistrict(ctx: BaltimoreBuilderContext): {
       name: 'Baltimore Motor Mile Dealership',
     });
 
+    // C2. Harbor Motor Mile Dyno Works & Mechanic Shop (1152 E Fayette St, directly across from Dealership)
+    {
+      const bmMech = new THREE.Group();
+      bmMech.position.set(1152, 0.25, -225);
+      const bmPad = new THREE.Mesh(new THREE.PlaneGeometry(18, 15), streetAsphaltMat);
+      bmPad.rotation.x = -Math.PI / 2;
+      bmPad.position.y = -0.005;
+      bmMech.add(bmPad);
+      const bmPostMat = makeCityMat({ color: 0x334155, metalness: 0.72, roughness: 0.35 });
+      const bmOrangeMat = makeCityMat({ color: 0xf97316, metalness: 0.45, roughness: 0.32 });
+      const bmRoofMat = makeCityMat({ color: 0x0f172a, roughness: 0.55, metalness: 0.35 });
+      for (const [px, pz] of [
+        [-6.8, -5.2],
+        [6.8, -5.2],
+        [-6.8, 5.2],
+        [6.8, 5.2],
+      ]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.4, 0.45), bmPostMat);
+        post.position.set(px, 2.7, pz);
+        bmMech.add(post);
+      }
+      const bmCanopy = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.65, 11.6), bmRoofMat);
+      bmCanopy.position.set(0, 5.55, 0);
+      bmMech.add(bmCanopy);
+      const bmFascia = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.35, 11.9), bmOrangeMat);
+      bmFascia.position.set(0, 5.15, 0);
+      bmMech.add(bmFascia);
+      const bmSign = new THREE.Mesh(
+        new THREE.BoxGeometry(11.6, 1.5, 0.32),
+        makeTextSignMat(['HARBOR DYNO · MECHANIC SHOP', 'TURBO · COILOVERS · CUSTOM PAINT'], '#090d16', '#fb923c', '#f97316')
+      );
+      bmSign.position.set(0, 6.45, -5.65);
+      bmMech.add(bmSign);
+      const bmSignF = bmSign.clone();
+      bmSignF.position.set(0, 6.45, 5.65);
+      bmMech.add(bmSignF);
+      const bmRingMat = new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+      const bmRing = new THREE.Mesh(new THREE.RingGeometry(3.2, 4.1, 24), bmRingMat);
+      bmRing.rotation.x = -Math.PI / 2;
+      bmRing.position.set(0, 0.04, 0);
+      bmMech.add(bmRing);
+      sceneryGroup.add(bmMech);
+    }
+
     // D. 10 Light Street Art-Deco Tower (inside Charles–I-83 / Fayette–Pratt block)
     const boaX = 1260;
     const boaZ = -202;

@@ -41,6 +41,8 @@ import {
   loadCareerFromCloud,
   saveMetroCitySlotsToCloud,
   syncAndMergeMetroCitySlotsWithCloud,
+  isFirestoreWriteQuotaPaused,
+  getFirestoreQuotaConsoleUrl,
 } from './services/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Trophy, ArrowRight, DollarSign, Award, CheckCircle2, Shield, Flame, Gauge, Zap, Cloud, Timer, Palette, Sun, Moon, FolderKanban } from 'lucide-react';
@@ -312,14 +314,20 @@ export default function App() {
   const [signInError, setSignInError] = useState<string | null>(null);
   const [appTheme, setAppTheme] = useState<AppThemeId>(getStoredTheme());
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(false);
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState<boolean>(false);
 
   useEffect(() => {
     const handleQuotaExceeded = () => {
       setGmpQuotaExceeded(true);
     };
+    const handleFirestoreQuotaExceeded = () => {
+      setFirestoreQuotaExceeded(true);
+    };
     window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    window.addEventListener('firestore-quota-exceeded', handleFirestoreQuotaExceeded);
     return () => {
       window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+      window.removeEventListener('firestore-quota-exceeded', handleFirestoreQuotaExceeded);
     };
   }, []);
 
@@ -415,7 +423,7 @@ export default function App() {
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const flushNow = (forceCloud = false) => {
+    const flushNow = () => {
       flushSportsSeasonsStorage();
       const snap = latestCareerSnapshotRef.current;
       if (snap) {
@@ -424,7 +432,7 @@ export default function App() {
           localStorage.setItem(CAREER_SLOTS_KEY, JSON.stringify(snap.careerSlots));
           localStorage.setItem(ACTIVE_CAREER_SLOT_KEY, snap.activeCareerSlotId);
         } catch {}
-        if (auth.currentUser && (forceCloud || careerNeedsCloudFlushRef.current)) {
+        if (auth.currentUser && careerNeedsCloudFlushRef.current && !isFirestoreWriteQuotaPaused()) {
           careerNeedsCloudFlushRef.current = false;
           saveCareerToCloud({
             driverName: snap.season.career.driverName,
@@ -440,24 +448,36 @@ export default function App() {
             fullSeason: snap.season,
             activeCareerSlotId: snap.activeCareerSlotId,
             careerSlots: snap.careerSlots.length > 0 ? snap.careerSlots : undefined,
+            isAutoSync: true,
           }).catch(() => {});
         }
       }
-      if (auth.currentUser && (forceCloud || metroNeedsCloudFlushRef.current)) {
+      if (auth.currentUser && metroNeedsCloudFlushRef.current && !isFirestoreWriteQuotaPaused()) {
         metroNeedsCloudFlushRef.current = false;
-        saveMetroCitySlotsToCloud(undefined, undefined, false).catch(() => {});
+        saveMetroCitySlotsToCloud(undefined, undefined, false, true, true).catch(() => {});
       }
     };
 
     const onMetroUpdate = () => {
       metroNeedsCloudFlushRef.current = true;
-      if (!auth.currentUser) return;
-      if (Date.now() - lastMcCloudPullTsRef.current < 1500) return;
+      if (!auth.currentUser || isFirestoreWriteQuotaPaused()) return;
+      if (Date.now() - lastMcCloudPullTsRef.current < 4000) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
+        if (!metroNeedsCloudFlushRef.current || isFirestoreWriteQuotaPaused()) return;
         metroNeedsCloudFlushRef.current = false;
-        saveMetroCitySlotsToCloud(undefined, undefined, false).catch(() => {});
-      }, 2200);
+        saveMetroCitySlotsToCloud(undefined, undefined, false, true).catch(() => {});
+      }, 30000);
+    };
+
+    const onMetroFlush = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (!auth.currentUser || isFirestoreWriteQuotaPaused()) return;
+      metroNeedsCloudFlushRef.current = false;
+      saveMetroCitySlotsToCloud(undefined, undefined, false, true, true).catch(() => {});
     };
 
     const onPageHideOrUnload = () => {
@@ -465,7 +485,7 @@ export default function App() {
         clearTimeout(timer);
         timer = null;
       }
-      flushNow(true);
+      flushNow();
     };
 
     const onVisibilityChange = () => {
@@ -474,12 +494,13 @@ export default function App() {
           clearTimeout(timer);
           timer = null;
         }
-        flushNow(true);
+        flushNow();
       }
     };
 
-    const periodicFlushTimer = window.setInterval(() => flushNow(false), 12000);
+    const periodicFlushTimer = window.setInterval(() => flushNow(), 60000);
     window.addEventListener('metro-city-save-updated', onMetroUpdate);
+    window.addEventListener('metro-city-flush-cloud', onMetroFlush);
     window.addEventListener('pagehide', onPageHideOrUnload);
     window.addEventListener('beforeunload', onPageHideOrUnload);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -487,6 +508,7 @@ export default function App() {
       if (timer) clearTimeout(timer);
       window.clearInterval(periodicFlushTimer);
       window.removeEventListener('metro-city-save-updated', onMetroUpdate);
+      window.removeEventListener('metro-city-flush-cloud', onMetroFlush);
       window.removeEventListener('pagehide', onPageHideOrUnload);
       window.removeEventListener('beforeunload', onPageHideOrUnload);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -616,9 +638,10 @@ export default function App() {
     });
 
     // Track pending cloud sync & debounce automatic cloud synchronization if user is authenticated
-    if (auth.currentUser) {
+    if (auth.currentUser && !isFirestoreWriteQuotaPaused()) {
       careerNeedsCloudFlushRef.current = true;
       const timer = setTimeout(() => {
+        if (isFirestoreWriteQuotaPaused()) return;
         careerNeedsCloudFlushRef.current = false;
         saveCareerToCloud({
           driverName: season.career.driverName,
@@ -634,8 +657,9 @@ export default function App() {
           fullSeason: season,
           activeCareerSlotId,
           careerSlots: latestSlotsSnapshot.length > 0 ? latestSlotsSnapshot : undefined,
+          isAutoSync: true,
         }).catch(() => {});
-      }, 2500);
+      }, 20000);
 
       return () => clearTimeout(timer);
     }
@@ -2805,6 +2829,38 @@ export default function App() {
 
   return (
     <div className="f1-app-shell relative w-screen h-screen overflow-hidden bg-neutral-950 text-neutral-100 font-sans">
+      {firestoreQuotaExceeded && (
+        <div className="bg-amber-950/95 border-b border-amber-500/40 text-amber-100 px-4 py-2 text-xs text-center sticky top-0 z-50 shadow-sm flex flex-wrap items-center justify-center gap-3">
+          <span>
+            Firestore daily free-tier write limit reached (resets tomorrow). Your progress continues saving locally.{' '}
+            <a
+              href={getFirestoreQuotaConsoleUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-300 hover:text-amber-200"
+            >
+              Firebase Console
+            </a>
+            {' · '}
+            <a
+              href="https://firebase.google.com/pricing#cloud-firestore"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-300 hover:text-amber-200"
+            >
+              Quota details
+            </a>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFirestoreQuotaExceeded(false)}
+            className="text-amber-200 hover:text-white font-bold text-xs px-1.5 py-0.5 rounded border border-amber-400/40 cursor-pointer shrink-0"
+            aria-label="Dismiss notice"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {gmpQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-3">
           <span>
@@ -2840,6 +2896,7 @@ export default function App() {
           season={season}
           onRaceComplete={handleRaceComplete}
           onExitToPaddock={() => {
+            window.dispatchEvent(new Event('metro-city-flush-cloud'));
             const wasTutorialDrill = Boolean(activeTutorialDrill);
             setInRace(false);
             setIsPracticeMode(false);

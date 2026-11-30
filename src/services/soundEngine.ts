@@ -3,6 +3,8 @@
  * Generates V6 Turbo-hybrid engine harmonics, turbo whine, tire squeal, kerbs, and race sounds.
  */
 
+import type { ModAudioOverrides } from '../game/carMods';
+
 export type EngineSoundProfileId =
   | 'ferrari'
   | 'mercedes'
@@ -383,7 +385,7 @@ class SoundEngine {
     this.applyEngineProfile();
   }
 
-  public setStreetCarEngineProfile(carId: string, trimId?: string) {
+  public setStreetCarEngineProfile(carId: string, trimId?: string, modAudio?: ModAudioOverrides) {
     const streetProfiles: Record<string, EngineSoundProfile> = {
       honda_civic: {
         id: 'honda_civic',
@@ -584,37 +586,41 @@ class SoundEngine {
       chevy_corvette: {
         id: 'chevy_corvette',
         name:
-          trimId?.includes('z06')
+          trimId?.includes('zr1x')
+            ? '5.5L LT7 Twin-Turbo V8 + Front e-AWD Motor (ZR1X)'
+            : trimId?.includes('zr1')
+            ? '5.5L LT7 8,000 RPM Twin-Turbo Flat-Plane V8 (ZR1)'
+            : trimId?.includes('z06')
             ? '5.5L LT6 8,600 RPM Flat-Plane Crank V8 (Z06)'
             : '6.2L LT2 Mid-Engine V8 (Stingray Z51)',
         osc1Type: 'sawtooth',
-        osc2Type: trimId?.includes('z06') ? 'sawtooth' : 'triangle',
-        osc3Type: trimId?.includes('z06') ? 'triangle' : 'sawtooth',
-        harmonicMultipliers: trimId?.includes('z06') ? [1.0, 1.5, 2.5] : [0.5, 1.0, 1.5],
-        oscGains: trimId?.includes('z06') ? [0.38, 0.31, 0.25] : [0.46, 0.34, 0.20],
-        detuneCents: trimId?.includes('z06') ? [-6, 7, -4] : [-12, 10, -6],
-        subHarmonicGain: trimId?.includes('z06') ? 0.24 : 0.45,
-        baseFreqMultiplier: trimId?.includes('z06') ? 2.25 : 1.24,
-        distortionAmount: trimId?.includes('z06') ? 11 : 14,
-        filterCutoffIdle: trimId?.includes('z06') ? 620 : 340,
-        filterCutoffRedline: trimId?.includes('z06') ? 5400 : 2850,
-        filterQ: trimId?.includes('z06') ? 2.6 : 2.1,
-        formantFreq: trimId?.includes('z06') ? 1520 : 540,
-        formantGainDb: trimId?.includes('z06') ? 9.0 : 10.2,
-        pulseDepth: trimId?.includes('z06') ? 0.09 : 0.25,
-        pulseRateMultiplier: trimId?.includes('z06') ? 0.48 : 0.25,
-        turboFreqBase: 1650,
-        turboFreqSpan: 1850,
-        turboGainFactor: 0.0,
-        electricWhineFreqBase: 1200,
-        electricWhineGainFactor: 0.0,
+        osc2Type: trimId?.includes('z06') || trimId?.includes('zr1') ? 'sawtooth' : 'triangle',
+        osc3Type: trimId?.includes('z06') || trimId?.includes('zr1') ? 'triangle' : 'sawtooth',
+        harmonicMultipliers: trimId?.includes('z06') || trimId?.includes('zr1') ? [1.0, 1.5, 2.5] : [0.5, 1.0, 1.5],
+        oscGains: trimId?.includes('z06') || trimId?.includes('zr1') ? [0.39, 0.31, 0.25] : [0.46, 0.34, 0.20],
+        detuneCents: trimId?.includes('z06') || trimId?.includes('zr1') ? [-7, 7, -4] : [-12, 10, -6],
+        subHarmonicGain: trimId?.includes('zr1') ? 0.30 : trimId?.includes('z06') ? 0.24 : 0.45,
+        baseFreqMultiplier: trimId?.includes('zr1') ? 2.12 : trimId?.includes('z06') ? 2.25 : 1.24,
+        distortionAmount: trimId?.includes('z06') || trimId?.includes('zr1') ? 11 : 14,
+        filterCutoffIdle: trimId?.includes('z06') || trimId?.includes('zr1') ? 600 : 340,
+        filterCutoffRedline: trimId?.includes('z06') || trimId?.includes('zr1') ? 5400 : 2850,
+        filterQ: trimId?.includes('z06') || trimId?.includes('zr1') ? 2.6 : 2.1,
+        formantFreq: trimId?.includes('zr1') ? 1420 : trimId?.includes('z06') ? 1520 : 540,
+        formantGainDb: trimId?.includes('z06') || trimId?.includes('zr1') ? 9.0 : 10.2,
+        pulseDepth: trimId?.includes('z06') || trimId?.includes('zr1') ? 0.09 : 0.25,
+        pulseRateMultiplier: trimId?.includes('z06') || trimId?.includes('zr1') ? 0.48 : 0.25,
+        turboFreqBase: 2250,
+        turboFreqSpan: 2850,
+        turboGainFactor: trimId?.includes('zr1') ? 0.22 : 0.0,
+        electricWhineFreqBase: 1450,
+        electricWhineGainFactor: trimId?.includes('zr1x') ? 0.12 : 0.0,
         superchargerGainFactor: 0.0,
-        shiftPitchBase: trimId?.includes('z06') ? 148 : 94,
-        screamHarmonicMultiplier: trimId?.includes('z06') ? 4.6 : 2.6,
+        shiftPitchBase: trimId?.includes('z06') || trimId?.includes('zr1') ? 146 : 94,
+        screamHarmonicMultiplier: trimId?.includes('z06') || trimId?.includes('zr1') ? 4.5 : 2.6,
         screamChorusRatio: 1.5,
-        screamGainMax: trimId?.includes('z06') ? 0.32 : 0.17,
-        screamResonanceFreq: trimId?.includes('z06') ? 2750 : 1500,
-        screamQ: trimId?.includes('z06') ? 2.9 : 2.2,
+        screamGainMax: trimId?.includes('z06') || trimId?.includes('zr1') ? 0.31 : 0.17,
+        screamResonanceFreq: trimId?.includes('z06') || trimId?.includes('zr1') ? 2700 : 1500,
+        screamQ: trimId?.includes('z06') || trimId?.includes('zr1') ? 2.9 : 2.2,
       },
       bmw_m4: {
         id: 'bmw_m4',
@@ -907,6 +913,37 @@ class SoundEngine {
         screamResonanceFreq: 3150,
         screamQ: 3.1,
       },
+      lamborghini_aventador: {
+        id: 'lamborghini_aventador',
+        name: '6.5L L539 Naturally Aspirated 8,700 RPM V12',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 1.5, 3.0],
+        oscGains: [0.35, 0.32, 0.29],
+        detuneCents: [-6, 8, -4],
+        subHarmonicGain: 0.19,
+        baseFreqMultiplier: 2.82,
+        distortionAmount: 9,
+        filterCutoffIdle: 820,
+        filterCutoffRedline: 6600,
+        filterQ: 2.8,
+        formantFreq: 1980,
+        formantGainDb: 9.2,
+        pulseDepth: 0.06,
+        pulseRateMultiplier: 0.60,
+        turboFreqBase: 1900,
+        turboFreqSpan: 1500,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1150,
+        electricWhineGainFactor: 0.0,
+        shiftPitchBase: 164,
+        screamHarmonicMultiplier: 5.4,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.44,
+        screamResonanceFreq: 3350,
+        screamQ: 3.2,
+      },
       mcmurtry_speirling: {
         id: 'mcmurtry_speirling',
         name: '23,000 RPM Twin Suction Turbine Fans + E-Axle Scream',
@@ -1127,9 +1164,1255 @@ class SoundEngine {
         screamResonanceFreq: 2420,
         screamQ: 2.4,
       },
+      rivian_r1t_quad: {
+        id: 'rivian_r1t_quad',
+        name: 'Quad-Motor EV Planetary Gear & Inverter Whine',
+        osc1Type: 'sine',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [1.5, 3.0, 4.5],
+        oscGains: [0.22, 0.24, 0.18],
+        detuneCents: [-3, 4, 6],
+        subHarmonicGain: 0.06,
+        baseFreqMultiplier: 2.55,
+        distortionAmount: 2,
+        filterCutoffIdle: 820,
+        filterCutoffRedline: 5800,
+        filterQ: 2.8,
+        formantFreq: 2150,
+        formantGainDb: 8.4,
+        pulseDepth: 0.01,
+        pulseRateMultiplier: 0.7,
+        turboFreqBase: 2000,
+        turboFreqSpan: 1800,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1680,
+        electricWhineGainFactor: 0.28,
+        shiftPitchBase: 170,
+        screamHarmonicMultiplier: 5.0,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.22,
+        screamResonanceFreq: 3100,
+        screamQ: 3.1,
+      },
+      rivian_r1s_quad: {
+        id: 'rivian_r1s_quad',
+        name: 'Quad-Motor EV SUV Planetary Gear & Inverter Whine',
+        osc1Type: 'sine',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [1.5, 3.0, 4.5],
+        oscGains: [0.22, 0.24, 0.18],
+        detuneCents: [-3, 4, 6],
+        subHarmonicGain: 0.06,
+        baseFreqMultiplier: 2.55,
+        distortionAmount: 2,
+        filterCutoffIdle: 820,
+        filterCutoffRedline: 5800,
+        filterQ: 2.8,
+        formantFreq: 2150,
+        formantGainDb: 8.4,
+        pulseDepth: 0.01,
+        pulseRateMultiplier: 0.7,
+        turboFreqBase: 2000,
+        turboFreqSpan: 1800,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1680,
+        electricWhineGainFactor: 0.28,
+        shiftPitchBase: 170,
+        screamHarmonicMultiplier: 5.0,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.22,
+        screamResonanceFreq: 3100,
+        screamQ: 3.1,
+      },
+      gmc_hummer_ev_pickup: {
+        id: 'gmc_hummer_ev_pickup',
+        name: 'Tri-Motor Ultium EV 1,000 HP Synth Propulsion',
+        osc1Type: 'sine',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [1.0, 2.0, 4.0],
+        oscGains: [0.26, 0.24, 0.16],
+        detuneCents: [-4, 5, -3],
+        subHarmonicGain: 0.14,
+        baseFreqMultiplier: 2.15,
+        distortionAmount: 2,
+        filterCutoffIdle: 680,
+        filterCutoffRedline: 4800,
+        filterQ: 2.4,
+        formantFreq: 1820,
+        formantGainDb: 7.8,
+        pulseDepth: 0.01,
+        pulseRateMultiplier: 0.6,
+        turboFreqBase: 1800,
+        turboFreqSpan: 1600,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1420,
+        electricWhineGainFactor: 0.26,
+        shiftPitchBase: 160,
+        screamHarmonicMultiplier: 4.5,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.18,
+        screamResonanceFreq: 2650,
+        screamQ: 2.8,
+      },
+      ram_1500_trx: {
+        id: 'ram_1500_trx',
+        name: '6.2L Supercharged Hellcat V8 (RAM 1500 TRX)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.50, 0.35, 0.17],
+        detuneCents: [-14, 12, -8],
+        subHarmonicGain: 0.56,
+        baseFreqMultiplier: 1.04,
+        distortionAmount: 14,
+        filterCutoffIdle: 280,
+        filterCutoffRedline: 2200,
+        filterQ: 1.9,
+        formantFreq: 420,
+        formantGainDb: 9.8,
+        pulseDepth: 0.29,
+        pulseRateMultiplier: 0.22,
+        turboFreqBase: 1500,
+        turboFreqSpan: 1600,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1480,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.27,
+        shiftPitchBase: 78,
+        screamHarmonicMultiplier: 2.2,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.12,
+        screamResonanceFreq: 1220,
+        screamQ: 1.9,
+      },
+      ford_f150_raptor_r: {
+        id: 'ford_f150_raptor_r',
+        name:
+          trimId === 'raptor_35_v6'
+            ? '3.5L High-Output EcoBoost Twin-Turbo V6'
+            : '5.2L Predator Supercharged V8 (Raptor R)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: trimId === 'raptor_35_v6' ? [1.0, 1.5, 2.5] : [0.5, 1.0, 1.5],
+        oscGains: [0.46, 0.34, 0.20],
+        detuneCents: [-11, 10, -6],
+        subHarmonicGain: trimId === 'raptor_35_v6' ? 0.34 : 0.52,
+        baseFreqMultiplier: trimId === 'raptor_35_v6' ? 1.42 : 1.12,
+        distortionAmount: 12,
+        filterCutoffIdle: 320,
+        filterCutoffRedline: 2650,
+        filterQ: 2.0,
+        formantFreq: 520,
+        formantGainDb: 9.2,
+        pulseDepth: 0.24,
+        pulseRateMultiplier: 0.24,
+        turboFreqBase: 1950,
+        turboFreqSpan: 2200,
+        turboGainFactor: trimId === 'raptor_35_v6' ? 0.16 : 0.0,
+        electricWhineFreqBase: 1420,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: trimId === 'raptor_35_v6' ? 0.0 : 0.24,
+        shiftPitchBase: 86,
+        screamHarmonicMultiplier: 2.6,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.16,
+        screamResonanceFreq: 1420,
+        screamQ: 2.0,
+      },
+      chevy_silverado_zr2: {
+        id: 'chevy_silverado_zr2',
+        name: '6.2L EcoTec3 V8 (Silverado ZR2)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.52, 0.34, 0.14],
+        detuneCents: [-10, 9, -5],
+        subHarmonicGain: 0.68,
+        baseFreqMultiplier: 0.90,
+        distortionAmount: 10,
+        filterCutoffIdle: 210,
+        filterCutoffRedline: 1620,
+        filterQ: 1.6,
+        formantFreq: 310,
+        formantGainDb: 8.4,
+        pulseDepth: 0.32,
+        pulseRateMultiplier: 0.21,
+        turboFreqBase: 1400,
+        turboFreqSpan: 1400,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1200,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: trimId === 'silverado_zr2_bison_sc' ? 0.22 : 0.0,
+        shiftPitchBase: 74,
+        screamHarmonicMultiplier: 2.0,
+        screamChorusRatio: 1.2,
+        screamGainMax: 0.08,
+        screamResonanceFreq: 980,
+        screamQ: 1.6,
+      },
+      ford_maverick_tremor: {
+        id: 'ford_maverick_tremor',
+        name: '2.0L EcoBoost Twin-Scroll Turbo Inline-4',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.40, 0.28, 0.16],
+        detuneCents: [-6, 6, -3],
+        subHarmonicGain: 0.24,
+        baseFreqMultiplier: 1.32,
+        distortionAmount: 9,
+        filterCutoffIdle: 380,
+        filterCutoffRedline: 2950,
+        filterQ: 1.9,
+        formantFreq: 820,
+        formantGainDb: 7.8,
+        pulseDepth: 0.18,
+        pulseRateMultiplier: 0.30,
+        turboFreqBase: 1750,
+        turboFreqSpan: 2050,
+        turboGainFactor: 0.14,
+        electricWhineFreqBase: 800,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 102,
+        screamHarmonicMultiplier: 3.0,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.14,
+        screamResonanceFreq: 1680,
+        screamQ: 2.1,
+      },
+      jeep_gladiator_mojave: {
+        id: 'jeep_gladiator_mojave',
+        name:
+          trimId === 'gladiator_392_swap'
+            ? '6.4L 392 HEMI V8 (Gladiator Swap)'
+            : '3.6L Pentastar DOHC V6',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: trimId === 'gladiator_392_swap' ? 'sawtooth' : 'sine',
+        harmonicMultipliers: trimId === 'gladiator_392_swap' ? [0.5, 1.0, 1.5] : [1.0, 1.5, 2.5],
+        oscGains: trimId === 'gladiator_392_swap' ? [0.48, 0.34, 0.18] : [0.42, 0.30, 0.18],
+        detuneCents: trimId === 'gladiator_392_swap' ? [-12, 11, -7] : [-7, 7, -4],
+        subHarmonicGain: trimId === 'gladiator_392_swap' ? 0.56 : 0.34,
+        baseFreqMultiplier: trimId === 'gladiator_392_swap' ? 0.98 : 1.38,
+        distortionAmount: trimId === 'gladiator_392_swap' ? 13 : 9,
+        filterCutoffIdle: trimId === 'gladiator_392_swap' ? 240 : 340,
+        filterCutoffRedline: trimId === 'gladiator_392_swap' ? 1950 : 2850,
+        filterQ: 1.8,
+        formantFreq: trimId === 'gladiator_392_swap' ? 370 : 760,
+        formantGainDb: 8.8,
+        pulseDepth: trimId === 'gladiator_392_swap' ? 0.30 : 0.18,
+        pulseRateMultiplier: trimId === 'gladiator_392_swap' ? 0.22 : 0.34,
+        turboFreqBase: 1400,
+        turboFreqSpan: 1100,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 850,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: trimId === 'gladiator_392_swap' ? 78 : 104,
+        screamHarmonicMultiplier: 2.5,
+        screamChorusRatio: 1.333,
+        screamGainMax: 0.12,
+        screamResonanceFreq: 1380,
+        screamQ: 1.9,
+      },
+      ford_ranger_raptor: {
+        id: 'ford_ranger_raptor',
+        name: '3.0L Nano EcoBoost Twin-Turbo V6',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 1.5, 2.5],
+        oscGains: [0.40, 0.32, 0.20],
+        detuneCents: [-8, 8, -4],
+        subHarmonicGain: 0.32,
+        baseFreqMultiplier: 1.52,
+        distortionAmount: 11,
+        filterCutoffIdle: 390,
+        filterCutoffRedline: 3350,
+        filterQ: 2.2,
+        formantFreq: 860,
+        formantGainDb: 8.6,
+        pulseDepth: 0.16,
+        pulseRateMultiplier: 0.38,
+        turboFreqBase: 1920,
+        turboFreqSpan: 2350,
+        turboGainFactor: 0.19,
+        electricWhineFreqBase: 950,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 112,
+        screamHarmonicMultiplier: 3.4,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.19,
+        screamResonanceFreq: 1850,
+        screamQ: 2.3,
+      },
+      toyota_tacoma_trd_pro: {
+        id: 'toyota_tacoma_trd_pro',
+        name: '2.4L i-FORCE MAX Turbo-Hybrid Inline-4',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.42, 0.28, 0.16],
+        detuneCents: [-5, 6, -3],
+        subHarmonicGain: 0.30,
+        baseFreqMultiplier: 1.24,
+        distortionAmount: 9,
+        filterCutoffIdle: 320,
+        filterCutoffRedline: 2550,
+        filterQ: 1.7,
+        formantFreq: 680,
+        formantGainDb: 8.0,
+        pulseDepth: 0.20,
+        pulseRateMultiplier: 0.29,
+        turboFreqBase: 1680,
+        turboFreqSpan: 1900,
+        turboGainFactor: 0.14,
+        electricWhineFreqBase: 1280,
+        electricWhineGainFactor: trimId === 'tacoma_trd_pro_trim' ? 0.055 : 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 94,
+        screamHarmonicMultiplier: 2.6,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.11,
+        screamResonanceFreq: 1450,
+        screamQ: 1.9,
+      },
+      toyota_land_cruiser: {
+        id: 'toyota_land_cruiser',
+        name: '2.4L i-FORCE MAX Heavy-Duty Turbo-Hybrid',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [0.5, 1.0, 2.0],
+        oscGains: [0.45, 0.32, 0.14],
+        detuneCents: [-6, 6, -3],
+        subHarmonicGain: 0.42,
+        baseFreqMultiplier: 1.12,
+        distortionAmount: 8,
+        filterCutoffIdle: 260,
+        filterCutoffRedline: 2150,
+        filterQ: 1.5,
+        formantFreq: 520,
+        formantGainDb: 7.6,
+        pulseDepth: 0.24,
+        pulseRateMultiplier: 0.26,
+        turboFreqBase: 1620,
+        turboFreqSpan: 1750,
+        turboGainFactor: 0.12,
+        electricWhineFreqBase: 1180,
+        electricWhineGainFactor: 0.06,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 86,
+        screamHarmonicMultiplier: 2.2,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.08,
+        screamResonanceFreq: 1220,
+        screamQ: 1.7,
+      },
+      chevy_tahoe_z71: {
+        id: 'chevy_tahoe_z71',
+        name: trimId === 'tahoe_z71_62_air' ? '6.2L L87 EcoTec3 V8' : '5.3L L84 EcoTec3 V8',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.54, 0.34, 0.12],
+        detuneCents: [-9, 8, -4],
+        subHarmonicGain: 0.78,
+        baseFreqMultiplier: trimId === 'tahoe_z71_62_air' ? 0.80 : 0.76,
+        distortionAmount: 8,
+        filterCutoffIdle: 185,
+        filterCutoffRedline: 1320,
+        filterQ: 1.4,
+        formantFreq: 245,
+        formantGainDb: 7.8,
+        pulseDepth: 0.36,
+        pulseRateMultiplier: 0.20,
+        turboFreqBase: 1200,
+        turboFreqSpan: 950,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 800,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 68,
+        screamHarmonicMultiplier: 1.8,
+        screamChorusRatio: 1.2,
+        screamGainMax: 0.04,
+        screamResonanceFreq: 860,
+        screamQ: 1.4,
+      },
+      ford_bronco_raptor: {
+        id: 'ford_bronco_raptor',
+        name:
+          trimId === 'bronco_raptor_r'
+            ? '5.2L Predator Supercharged V8 (Bronco Raptor R)'
+            : '3.0L EcoBoost Twin-Turbo V6 (Bronco Raptor)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: trimId === 'bronco_raptor_r' ? [0.5, 1.0, 1.5] : [1.0, 1.5, 2.5],
+        oscGains: [0.44, 0.33, 0.20],
+        detuneCents: [-10, 9, -5],
+        subHarmonicGain: trimId === 'bronco_raptor_r' ? 0.50 : 0.34,
+        baseFreqMultiplier: trimId === 'bronco_raptor_r' ? 1.10 : 1.46,
+        distortionAmount: 12,
+        filterCutoffIdle: 340,
+        filterCutoffRedline: 2950,
+        filterQ: 2.0,
+        formantFreq: trimId === 'bronco_raptor_r' ? 490 : 810,
+        formantGainDb: 9.0,
+        pulseDepth: 0.22,
+        pulseRateMultiplier: trimId === 'bronco_raptor_r' ? 0.24 : 0.36,
+        turboFreqBase: 1960,
+        turboFreqSpan: 2250,
+        turboGainFactor: trimId === 'bronco_raptor_r' ? 0.0 : 0.18,
+        electricWhineFreqBase: 1380,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: trimId === 'bronco_raptor_r' ? 0.22 : 0.0,
+        shiftPitchBase: 96,
+        screamHarmonicMultiplier: 2.8,
+        screamChorusRatio: 1.333,
+        screamGainMax: 0.16,
+        screamResonanceFreq: 1550,
+        screamQ: 2.0,
+      },
+      jeep_wrangler_392: {
+        id: 'jeep_wrangler_392',
+        name: '6.4L 392 HEMI Active-Exhaust V8',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.50, 0.34, 0.16],
+        detuneCents: [-14, 12, -8],
+        subHarmonicGain: 0.62,
+        baseFreqMultiplier: 0.96,
+        distortionAmount: 14,
+        filterCutoffIdle: 245,
+        filterCutoffRedline: 2100,
+        filterQ: 1.9,
+        formantFreq: 380,
+        formantGainDb: 9.6,
+        pulseDepth: 0.32,
+        pulseRateMultiplier: 0.22,
+        turboFreqBase: 1300,
+        turboFreqSpan: 1100,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 900,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 78,
+        screamHarmonicMultiplier: 2.2,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.11,
+        screamResonanceFreq: 1180,
+        screamQ: 1.8,
+      },
+      land_rover_defender_v8: {
+        id: 'land_rover_defender_v8',
+        name:
+          trimId === 'defender_octa'
+            ? '4.4L Twin-Turbo Mild-Hybrid V8 (Defender OCTA)'
+            : '5.0L Supercharged AJ-V8 (Defender 110)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.46, 0.34, 0.18],
+        detuneCents: [-11, 10, -5],
+        subHarmonicGain: 0.50,
+        baseFreqMultiplier: trimId === 'defender_octa' ? 1.24 : 1.14,
+        distortionAmount: 11,
+        filterCutoffIdle: 290,
+        filterCutoffRedline: 2550,
+        filterQ: 1.9,
+        formantFreq: 460,
+        formantGainDb: 8.8,
+        pulseDepth: 0.24,
+        pulseRateMultiplier: 0.25,
+        turboFreqBase: 1850,
+        turboFreqSpan: 2050,
+        turboGainFactor: trimId === 'defender_octa' ? 0.15 : 0.0,
+        electricWhineFreqBase: 1220,
+        electricWhineGainFactor: trimId === 'defender_octa' ? 0.03 : 0.0,
+        superchargerGainFactor: trimId === 'defender_octa' ? 0.0 : 0.19,
+        shiftPitchBase: 88,
+        screamHarmonicMultiplier: 2.5,
+        screamChorusRatio: 1.333,
+        screamGainMax: 0.14,
+        screamResonanceFreq: 1420,
+        screamQ: 2.0,
+      },
+      porsche_cayenne_turbo_gt: {
+        id: 'porsche_cayenne_turbo_gt',
+        name:
+          trimId === 'cayenne_turbo_ehyb'
+            ? '4.0L Twin-Turbo V8 + E-Hybrid'
+            : '4.0L Titanium-Exhaust Twin-Turbo V8 (Turbo GT)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 1.5, 2.5],
+        oscGains: [0.42, 0.32, 0.22],
+        detuneCents: [-8, 8, -4],
+        subHarmonicGain: 0.34,
+        baseFreqMultiplier: 1.62,
+        distortionAmount: 12,
+        filterCutoffIdle: 440,
+        filterCutoffRedline: 3850,
+        filterQ: 2.2,
+        formantFreq: 980,
+        formantGainDb: 9.0,
+        pulseDepth: 0.18,
+        pulseRateMultiplier: 0.32,
+        turboFreqBase: 2050,
+        turboFreqSpan: 2350,
+        turboGainFactor: 0.17,
+        electricWhineFreqBase: 1380,
+        electricWhineGainFactor: trimId === 'cayenne_turbo_ehyb' ? 0.07 : 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 116,
+        screamHarmonicMultiplier: 3.4,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.21,
+        screamResonanceFreq: 2050,
+        screamQ: 2.4,
+      },
+      range_rover_sv: {
+        id: 'range_rover_sv',
+        name: '4.4L Twin-Turbo Mild-Hybrid V8 (Range Rover SV)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sine',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.48, 0.34, 0.14],
+        detuneCents: [-8, 8, -4],
+        subHarmonicGain: 0.54,
+        baseFreqMultiplier: 1.06,
+        distortionAmount: 8,
+        filterCutoffIdle: 240,
+        filterCutoffRedline: 2150,
+        filterQ: 1.6,
+        formantFreq: 380,
+        formantGainDb: 7.8,
+        pulseDepth: 0.22,
+        pulseRateMultiplier: 0.24,
+        turboFreqBase: 1750,
+        turboFreqSpan: 1750,
+        turboGainFactor: 0.11,
+        electricWhineFreqBase: 1100,
+        electricWhineGainFactor: 0.03,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 84,
+        screamHarmonicMultiplier: 2.3,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.10,
+        screamResonanceFreq: 1260,
+        screamQ: 1.8,
+      },
+      lamborghini_urus_performante: {
+        id: 'lamborghini_urus_performante',
+        name:
+          trimId === 'urus_se_hybrid'
+            ? '4.0L Twin-Turbo V8 PHEV (Urus SE)'
+            : '4.0L Akrapovic Titanium Twin-Turbo V8 (Urus Performante)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 1.5, 2.5],
+        oscGains: [0.42, 0.32, 0.22],
+        detuneCents: [-9, 9, -5],
+        subHarmonicGain: 0.36,
+        baseFreqMultiplier: 1.58,
+        distortionAmount: 13,
+        filterCutoffIdle: 430,
+        filterCutoffRedline: 3750,
+        filterQ: 2.3,
+        formantFreq: 940,
+        formantGainDb: 9.4,
+        pulseDepth: 0.20,
+        pulseRateMultiplier: 0.31,
+        turboFreqBase: 2020,
+        turboFreqSpan: 2400,
+        turboGainFactor: 0.18,
+        electricWhineFreqBase: 1360,
+        electricWhineGainFactor: trimId === 'urus_se_hybrid' ? 0.06 : 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 112,
+        screamHarmonicMultiplier: 3.3,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.20,
+        screamResonanceFreq: 1980,
+        screamQ: 2.3,
+      },
+      mercedes_g63_4x4: {
+        id: 'mercedes_g63_4x4',
+        name: '4.0L AMG M177 Side-Pipe Biturbo V8 (G63 4x4²)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.49, 0.34, 0.17],
+        detuneCents: [-13, 12, -7],
+        subHarmonicGain: 0.60,
+        baseFreqMultiplier: 1.02,
+        distortionAmount: 14,
+        filterCutoffIdle: 265,
+        filterCutoffRedline: 2350,
+        filterQ: 2.0,
+        formantFreq: 420,
+        formantGainDb: 10.0,
+        pulseDepth: 0.30,
+        pulseRateMultiplier: 0.23,
+        turboFreqBase: 1850,
+        turboFreqSpan: 2100,
+        turboGainFactor: 0.16,
+        electricWhineFreqBase: 900,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 82,
+        screamHarmonicMultiplier: 2.4,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.13,
+        screamResonanceFreq: 1320,
+        screamQ: 1.9,
+      },
+      reliant_robin: {
+        id: 'reliant_robin',
+        name:
+          trimId === 'robin_turbo_shuttle'
+            ? '1.0L Turbocharged Alloy Inline-4 Conversion'
+            : '848cc OHV Tinny Inline-4 (Reliant Robin)',
+        osc1Type: 'triangle',
+        osc2Type: 'square',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.44, 0.26, 0.16],
+        detuneCents: [-4, 10, -5],
+        subHarmonicGain: 0.06,
+        baseFreqMultiplier: 1.18,
+        distortionAmount: 7,
+        filterCutoffIdle: 420,
+        filterCutoffRedline: 2450,
+        filterQ: 3.1,
+        formantFreq: 1120,
+        formantGainDb: 8.5,
+        pulseDepth: 0.28,
+        pulseRateMultiplier: 0.28,
+        turboFreqBase: 1850,
+        turboFreqSpan: 2100,
+        turboGainFactor: trimId === 'robin_turbo_shuttle' ? 0.18 : 0.0,
+        electricWhineFreqBase: 600,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 96,
+        screamHarmonicMultiplier: 2.5,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.06,
+        screamResonanceFreq: 1450,
+        screamQ: 2.2,
+      },
+      fiat_500_abarth: {
+        id: 'fiat_500_abarth',
+        name: '1.4L MultiAir Turbo Straight-Pipe Inline-4 (Record Monza)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'square',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 2.0, 3.5],
+        oscGains: [0.42, 0.28, 0.20],
+        detuneCents: [-8, 10, -5],
+        subHarmonicGain: 0.22,
+        baseFreqMultiplier: 1.48,
+        distortionAmount: 16,
+        filterCutoffIdle: 520,
+        filterCutoffRedline: 4100,
+        filterQ: 2.7,
+        formantFreq: 1240,
+        formantGainDb: 10.6,
+        pulseDepth: 0.26,
+        pulseRateMultiplier: 0.34,
+        turboFreqBase: 2050,
+        turboFreqSpan: 2450,
+        turboGainFactor: 0.19,
+        electricWhineFreqBase: 800,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 116,
+        screamHarmonicMultiplier: 3.6,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.21,
+        screamResonanceFreq: 2150,
+        screamQ: 2.6,
+      },
+      vw_beetle: {
+        id: 'vw_beetle',
+        name:
+          trimId === 'beetle_classic_1600i'
+            ? '1.6L Air-Cooled Flat-4 Boxer (1600i Classic)'
+            : trimId === 'beetle_rsi_vr6'
+            ? '3.2L Narrow-Angle VR6 (Beetle RSi)'
+            : '2.0L EA888 TSI Turbo Inline-4',
+        osc1Type: trimId === 'beetle_classic_1600i' ? 'triangle' : 'sawtooth',
+        osc2Type: trimId === 'beetle_classic_1600i' ? 'sawtooth' : 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers:
+          trimId === 'beetle_classic_1600i'
+            ? [1.0, 1.5, 2.5]
+            : trimId === 'beetle_rsi_vr6'
+            ? [1.0, 1.5, 2.25]
+            : [1.0, 2.0, 3.0],
+        oscGains:
+          trimId === 'beetle_classic_1600i'
+            ? [0.48, 0.24, 0.14]
+            : [0.39, 0.31, 0.22],
+        detuneCents: trimId === 'beetle_classic_1600i' ? [-9, 7, -4] : [-5, 6, -3],
+        subHarmonicGain: trimId === 'beetle_classic_1600i' ? 0.20 : 0.24,
+        baseFreqMultiplier:
+          trimId === 'beetle_classic_1600i'
+            ? 1.05
+            : trimId === 'beetle_rsi_vr6'
+            ? 1.88
+            : 1.46,
+        distortionAmount: trimId === 'beetle_classic_1600i' ? 7 : 11,
+        filterCutoffIdle: trimId === 'beetle_classic_1600i' ? 320 : 510,
+        filterCutoffRedline: trimId === 'beetle_classic_1600i' ? 2100 : 4150,
+        filterQ: trimId === 'beetle_classic_1600i' ? 2.1 : 2.5,
+        formantFreq:
+          trimId === 'beetle_classic_1600i'
+            ? 560
+            : trimId === 'beetle_rsi_vr6'
+            ? 1420
+            : 1180,
+        formantGainDb: 8.8,
+        pulseDepth: trimId === 'beetle_classic_1600i' ? 0.34 : 0.14,
+        pulseRateMultiplier: trimId === 'beetle_classic_1600i' ? 0.22 : 0.38,
+        turboFreqBase: 1950,
+        turboFreqSpan: 2250,
+        turboGainFactor: trimId === 'beetle_turbo_rline' ? 0.15 : 0.0,
+        electricWhineFreqBase: 750,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: trimId === 'beetle_classic_1600i' ? 88 : 124,
+        screamHarmonicMultiplier: trimId === 'beetle_rsi_vr6' ? 4.2 : 3.2,
+        screamChorusRatio: 1.5,
+        screamGainMax: trimId === 'beetle_classic_1600i' ? 0.04 : trimId === 'beetle_rsi_vr6' ? 0.26 : 0.18,
+        screamResonanceFreq: trimId === 'beetle_rsi_vr6' ? 2450 : 1950,
+        screamQ: 2.5,
+      },
+      mini_cooper: {
+        id: 'mini_cooper',
+        name: '2.0L B48 TwinPower Turbo Inline-4 (JCW)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'square',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.40, 0.27, 0.19],
+        detuneCents: [-6, 7, -4],
+        subHarmonicGain: 0.21,
+        baseFreqMultiplier: 1.52,
+        distortionAmount: 13,
+        filterCutoffIdle: 540,
+        filterCutoffRedline: 4300,
+        filterQ: 2.5,
+        formantFreq: 1320,
+        formantGainDb: 9.2,
+        pulseDepth: 0.19,
+        pulseRateMultiplier: 0.35,
+        turboFreqBase: 1980,
+        turboFreqSpan: 2350,
+        turboGainFactor: 0.16,
+        electricWhineFreqBase: 820,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 120,
+        screamHarmonicMultiplier: 3.6,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.21,
+        screamResonanceFreq: 2180,
+        screamQ: 2.6,
+      },
+      mazda_miata: {
+        id: 'mazda_miata',
+        name:
+          trimId === 'miata_mazdaspeed_turbo'
+            ? '1.8L Mazdaspeed Turbo DOHC I4'
+            : trimId === 'miata_track_sc'
+            ? '2.0L Supercharged Skyactiv-G Inline-4'
+            : '2.0L Skyactiv-G High-Revving NA Inline-4',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 2.0, 4.0],
+        oscGains: [0.39, 0.29, 0.20],
+        detuneCents: [-5, 6, -3],
+        subHarmonicGain: 0.14,
+        baseFreqMultiplier: 1.62,
+        distortionAmount: 11,
+        filterCutoffIdle: 590,
+        filterCutoffRedline: 4750,
+        filterQ: 2.6,
+        formantFreq: 1520,
+        formantGainDb: 8.9,
+        pulseDepth: 0.14,
+        pulseRateMultiplier: 0.36,
+        turboFreqBase: 1950,
+        turboFreqSpan: 2250,
+        turboGainFactor: trimId === 'miata_mazdaspeed_turbo' ? 0.17 : 0.0,
+        electricWhineFreqBase: 1380,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: trimId === 'miata_track_sc' ? 0.19 : 0.0,
+        shiftPitchBase: 126,
+        screamHarmonicMultiplier: 3.8,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.22,
+        screamResonanceFreq: 2320,
+        screamQ: 2.7,
+      },
+      vw_golf: {
+        id: 'vw_golf',
+        name:
+          trimId === 'golf_r_awd' || trimId === 'golf_r_clubsport'
+            ? '2.0L EA888 Evo4 High-Boost Turbo I4 (Golf R)'
+            : '2.0L EA888 TSI Turbo Inline-4 (GTI)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.40, 0.28, 0.20],
+        detuneCents: [-7, 8, -4],
+        subHarmonicGain: 0.22,
+        baseFreqMultiplier: 1.56,
+        distortionAmount: 13,
+        filterCutoffIdle: 550,
+        filterCutoffRedline: 4450,
+        filterQ: 2.5,
+        formantFreq: 1360,
+        formantGainDb: 9.0,
+        pulseDepth: 0.16,
+        pulseRateMultiplier: 0.36,
+        turboFreqBase: 2040,
+        turboFreqSpan: 2450,
+        turboGainFactor: trimId === 'golf_gti' ? 0.15 : 0.20,
+        electricWhineFreqBase: 860,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 124,
+        screamHarmonicMultiplier: 3.7,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.22,
+        screamResonanceFreq: 2220,
+        screamQ: 2.6,
+      },
+      subaru_wrx: {
+        id: 'subaru_wrx',
+        name:
+          trimId === 'wrx_tr'
+            ? '2.4L FA24F Twin-Scroll Turbo Boxer-4'
+            : '2.5L EJ257 Unequal-Length Header Boxer-4 Rumble (STI)',
+        osc1Type: 'sawtooth',
+        osc2Type: 'square',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [0.5, 1.0, 1.75],
+        oscGains: [0.46, 0.34, 0.18],
+        detuneCents: [-14, 12, -8],
+        subHarmonicGain: trimId === 'wrx_tr' ? 0.34 : 0.48,
+        baseFreqMultiplier: trimId === 'wrx_tr' ? 1.38 : 1.22,
+        distortionAmount: 14,
+        filterCutoffIdle: 340,
+        filterCutoffRedline: 3400,
+        filterQ: 2.3,
+        formantFreq: trimId === 'wrx_tr' ? 820 : 620,
+        formantGainDb: 10.6,
+        pulseDepth: trimId === 'wrx_tr' ? 0.24 : 0.39,
+        pulseRateMultiplier: trimId === 'wrx_tr' ? 0.28 : 0.21,
+        turboFreqBase: 2050,
+        turboFreqSpan: 2550,
+        turboGainFactor: 0.21,
+        electricWhineFreqBase: 900,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 106,
+        screamHarmonicMultiplier: 3.1,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.17,
+        screamResonanceFreq: 1750,
+        screamQ: 2.2,
+      },
+      ford_mustang_gt: {
+        id: 'ford_mustang_gt',
+        name:
+          trimId === 'mustang_shelby_gt500'
+            ? '5.2L Predator Supercharged V8 (GT500)'
+            : '5.0L Coyote Ti-VCT DOHC 7,500 RPM V8',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.43, 0.35, 0.22],
+        detuneCents: [-11, 10, -6],
+        subHarmonicGain: 0.41,
+        baseFreqMultiplier: trimId === 'mustang_shelby_gt500' ? 1.32 : 1.44,
+        distortionAmount: 14,
+        filterCutoffIdle: 410,
+        filterCutoffRedline: 3650,
+        filterQ: 2.4,
+        formantFreq: trimId === 'mustang_shelby_gt500' ? 680 : 790,
+        formantGainDb: 10.1,
+        pulseDepth: 0.21,
+        pulseRateMultiplier: 0.27,
+        turboFreqBase: 1750,
+        turboFreqSpan: 1850,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1460,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: trimId === 'mustang_shelby_gt500' ? 0.25 : 0.0,
+        shiftPitchBase: 104,
+        screamHarmonicMultiplier: 3.1,
+        screamChorusRatio: 1.333,
+        screamGainMax: 0.22,
+        screamResonanceFreq: 1850,
+        screamQ: 2.4,
+      },
+      nissan_silvia_s15: {
+        id: 'nissan_silvia_s15',
+        name:
+          trimId === 'silvia_spec_s'
+            ? '2.0L SR20DE Naturally Aspirated Inline-4'
+            : '2.0L SR20DET Ball-Bearing Turbo Inline-4',
+        osc1Type: 'sawtooth',
+        osc2Type: 'square',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.41, 0.28, 0.21],
+        detuneCents: [-7, 9, -4],
+        subHarmonicGain: 0.22,
+        baseFreqMultiplier: 1.54,
+        distortionAmount: 14,
+        filterCutoffIdle: 520,
+        filterCutoffRedline: 4400,
+        filterQ: 2.5,
+        formantFreq: 1180,
+        formantGainDb: 9.4,
+        pulseDepth: 0.16,
+        pulseRateMultiplier: 0.38,
+        turboFreqBase: 2150,
+        turboFreqSpan: 2850,
+        turboGainFactor: trimId === 'silvia_spec_s' ? 0.0 : 0.27,
+        electricWhineFreqBase: 920,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 124,
+        screamHarmonicMultiplier: 3.8,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.23,
+        screamResonanceFreq: 2180,
+        screamQ: 2.6,
+      },
+      mitsubishi_evo_ix: {
+        id: 'mitsubishi_evo_ix',
+        name: '2.0L 4G63T MIVEC Rally-Spec Turbo Inline-4',
+        osc1Type: 'sawtooth',
+        osc2Type: 'square',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [1.0, 2.0, 3.0],
+        oscGains: [0.42, 0.29, 0.21],
+        detuneCents: [-8, 8, -4],
+        subHarmonicGain: 0.26,
+        baseFreqMultiplier: 1.58,
+        distortionAmount: 15,
+        filterCutoffIdle: 530,
+        filterCutoffRedline: 4550,
+        filterQ: 2.6,
+        formantFreq: 1280,
+        formantGainDb: 9.8,
+        pulseDepth: 0.18,
+        pulseRateMultiplier: 0.37,
+        turboFreqBase: 2250,
+        turboFreqSpan: 3000,
+        turboGainFactor: 0.29,
+        electricWhineFreqBase: 960,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 128,
+        screamHarmonicMultiplier: 3.9,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.24,
+        screamResonanceFreq: 2280,
+        screamQ: 2.7,
+      },
+      mazda_rx7_fd: {
+        id: 'mazda_rx7_fd',
+        name:
+          trimId === 'rx7_fd_veilside_3rotor'
+            ? '2.0L 20B 3-Rotor Turbo Wankel Screamer (9,200 RPM)'
+            : '1.3L 13B-REW Sequential Twin-Turbo Wankel Rotary',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'square',
+        harmonicMultipliers: trimId === 'rx7_fd_veilside_3rotor' ? [1.0, 1.5, 3.0] : [1.0, 2.0, 4.0],
+        oscGains: [0.36, 0.32, 0.22],
+        detuneCents: [-4, 6, 11],
+        subHarmonicGain: 0.12,
+        baseFreqMultiplier: trimId === 'rx7_fd_veilside_3rotor' ? 2.48 : 2.18,
+        distortionAmount: 13,
+        filterCutoffIdle: 690,
+        filterCutoffRedline: 6100,
+        filterQ: 3.1,
+        formantFreq: trimId === 'rx7_fd_veilside_3rotor' ? 1950 : 1680,
+        formantGainDb: 10.4,
+        pulseDepth: 0.32,
+        pulseRateMultiplier: 0.19,
+        turboFreqBase: 2350,
+        turboFreqSpan: 3150,
+        turboGainFactor: 0.25,
+        electricWhineFreqBase: 1100,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 154,
+        screamHarmonicMultiplier: 5.0,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.38,
+        screamResonanceFreq: 2950,
+        screamQ: 3.2,
+      },
+      plymouth_barracuda: {
+        id: 'plymouth_barracuda',
+        name:
+          trimId === 'cuda_hellephant_restomod'
+            ? '7.0L 426 Supercharged Hellephant Big-Block V8'
+            : trimId === 'cuda_426_hemi'
+            ? '7.0L 426 HEMI Big-Block V8'
+            : '5.6L 340 Small-Block V8',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [0.5, 1.0, 1.5],
+        oscGains: [0.54, 0.34, 0.16],
+        detuneCents: [-16, 14, -9],
+        subHarmonicGain: 0.64,
+        baseFreqMultiplier: trimId === 'cuda_340' ? 1.08 : 0.96,
+        distortionAmount: 17,
+        filterCutoffIdle: 245,
+        filterCutoffRedline: 2200,
+        filterQ: 2.1,
+        formantFreq: 390,
+        formantGainDb: 11.0,
+        pulseDepth: 0.38,
+        pulseRateMultiplier: 0.20,
+        turboFreqBase: 1500,
+        turboFreqSpan: 1500,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1460,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: trimId === 'cuda_hellephant_restomod' ? 0.28 : 0.0,
+        shiftPitchBase: 76,
+        screamHarmonicMultiplier: 2.2,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.12,
+        screamResonanceFreq: 1220,
+        screamQ: 1.9,
+      },
+      honda_nsx: {
+        id: 'honda_nsx',
+        name:
+          trimId === 'nsx_nc1_type_s'
+            ? '3.5L Twin-Turbo V6 + Tri-Motor SH-AWD Hybrid'
+            : '3.2L C32B 8,000 RPM DOHC VTEC Naturally Aspirated V6',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 1.5, 3.0],
+        oscGains: [0.35, 0.32, 0.25],
+        detuneCents: [-5, 6, -3],
+        subHarmonicGain: trimId === 'nsx_nc1_type_s' ? 0.24 : 0.17,
+        baseFreqMultiplier: trimId === 'nsx_nc1_type_s' ? 1.96 : 2.16,
+        distortionAmount: 11,
+        filterCutoffIdle: 640,
+        filterCutoffRedline: 5350,
+        filterQ: 2.9,
+        formantFreq: trimId === 'nsx_nc1_type_s' ? 1480 : 1680,
+        formantGainDb: 9.6,
+        pulseDepth: 0.09,
+        pulseRateMultiplier: 0.48,
+        turboFreqBase: 2150,
+        turboFreqSpan: 2700,
+        turboGainFactor: trimId === 'nsx_nc1_type_s' ? 0.19 : 0.0,
+        electricWhineFreqBase: 1580,
+        electricWhineGainFactor: trimId === 'nsx_nc1_type_s' ? 0.09 : 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 146,
+        screamHarmonicMultiplier: 4.8,
+        screamChorusRatio: 1.5,
+        screamGainMax: trimId === 'nsx_nc1_type_s' ? 0.26 : 0.36,
+        screamResonanceFreq: 2780,
+        screamQ: 3.1,
+      },
+      dodge_viper: {
+        id: 'dodge_viper',
+        name: '8.4L Odd-Firing 90-Degree Side-Pipe V10',
+        osc1Type: 'sawtooth',
+        osc2Type: 'triangle',
+        osc3Type: 'sawtooth',
+        harmonicMultipliers: [0.5, 1.25, 2.5],
+        oscGains: [0.46, 0.33, 0.21],
+        detuneCents: [-14, 15, -8],
+        subHarmonicGain: 0.50,
+        baseFreqMultiplier: 1.38,
+        distortionAmount: 15,
+        filterCutoffIdle: 370,
+        filterCutoffRedline: 3650,
+        filterQ: 2.3,
+        formantFreq: 690,
+        formantGainDb: 10.2,
+        pulseDepth: 0.25,
+        pulseRateMultiplier: 0.31,
+        turboFreqBase: 1650,
+        turboFreqSpan: 1500,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1100,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 108,
+        screamHarmonicMultiplier: 3.4,
+        screamChorusRatio: 1.25,
+        screamGainMax: 0.24,
+        screamResonanceFreq: 1980,
+        screamQ: 2.4,
+      },
+      mclaren_p1: {
+        id: 'mclaren_p1',
+        name: '3.8L M838TQ Twin-Turbo Flat-Plane V8 + IPAS Hybrid',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 1.5, 2.5],
+        oscGains: [0.38, 0.30, 0.24],
+        detuneCents: [-7, 7, -4],
+        subHarmonicGain: 0.23,
+        baseFreqMultiplier: 2.20,
+        distortionAmount: 11,
+        filterCutoffIdle: 640,
+        filterCutoffRedline: 5500,
+        filterQ: 2.6,
+        formantFreq: 1540,
+        formantGainDb: 8.8,
+        pulseDepth: 0.09,
+        pulseRateMultiplier: 0.48,
+        turboFreqBase: 2450,
+        turboFreqSpan: 3150,
+        turboGainFactor: 0.22,
+        electricWhineFreqBase: 1650,
+        electricWhineGainFactor: 0.11,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 148,
+        screamHarmonicMultiplier: 4.6,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.32,
+        screamResonanceFreq: 2780,
+        screamQ: 2.8,
+      },
+      ferrari_laferrari: {
+        id: 'ferrari_laferrari',
+        name: '6.3L F140FE 9,250 RPM NA V12 + HY-KERS Electric Boost',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: [1.0, 1.5, 3.0],
+        oscGains: [0.34, 0.32, 0.30],
+        detuneCents: [-5, 7, -3],
+        subHarmonicGain: 0.16,
+        baseFreqMultiplier: 2.96,
+        distortionAmount: 9,
+        filterCutoffIdle: 860,
+        filterCutoffRedline: 7100,
+        filterQ: 2.9,
+        formantFreq: 2150,
+        formantGainDb: 9.6,
+        pulseDepth: 0.05,
+        pulseRateMultiplier: 0.64,
+        turboFreqBase: 1900,
+        turboFreqSpan: 1500,
+        turboGainFactor: 0.0,
+        electricWhineFreqBase: 1750,
+        electricWhineGainFactor: 0.10,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: 172,
+        screamHarmonicMultiplier: 5.6,
+        screamChorusRatio: 1.5,
+        screamGainMax: 0.46,
+        screamResonanceFreq: 3550,
+        screamQ: 3.3,
+      },
+      pagani_huayra: {
+        id: 'pagani_huayra',
+        name:
+          trimId === 'huayra_r'
+            ? '6.0L Pagani V12-R 9,000 RPM Naturally Aspirated Scream'
+            : '6.0L AMG M158 Twin-Turbo V12',
+        osc1Type: 'sawtooth',
+        osc2Type: 'sawtooth',
+        osc3Type: 'triangle',
+        harmonicMultipliers: trimId === 'huayra_r' ? [1.0, 1.5, 3.0] : [1.0, 1.5, 2.25],
+        oscGains: trimId === 'huayra_r' ? [0.34, 0.32, 0.30] : [0.39, 0.31, 0.23],
+        detuneCents: [-6, 7, -4],
+        subHarmonicGain: trimId === 'huayra_r' ? 0.17 : 0.28,
+        baseFreqMultiplier: trimId === 'huayra_r' ? 2.92 : 2.02,
+        distortionAmount: 10,
+        filterCutoffIdle: trimId === 'huayra_r' ? 840 : 580,
+        filterCutoffRedline: trimId === 'huayra_r' ? 6900 : 4850,
+        filterQ: trimId === 'huayra_r' ? 2.9 : 2.4,
+        formantFreq: trimId === 'huayra_r' ? 2080 : 1340,
+        formantGainDb: 9.2,
+        pulseDepth: trimId === 'huayra_r' ? 0.05 : 0.11,
+        pulseRateMultiplier: trimId === 'huayra_r' ? 0.62 : 0.44,
+        turboFreqBase: 2550,
+        turboFreqSpan: 3300,
+        turboGainFactor: trimId === 'huayra_r' ? 0.0 : 0.26,
+        electricWhineFreqBase: 1200,
+        electricWhineGainFactor: 0.0,
+        superchargerGainFactor: 0.0,
+        shiftPitchBase: trimId === 'huayra_r' ? 168 : 138,
+        screamHarmonicMultiplier: trimId === 'huayra_r' ? 5.5 : 4.2,
+        screamChorusRatio: 1.5,
+        screamGainMax: trimId === 'huayra_r' ? 0.46 : 0.28,
+        screamResonanceFreq: trimId === 'huayra_r' ? 3450 : 2580,
+        screamQ: trimId === 'huayra_r' ? 3.2 : 2.6,
+      },
     };
 
-    this.activeProfile = streetProfiles[carId] || streetProfiles.honda_civic;
+    const baseProfile = streetProfiles[carId] || streetProfiles.honda_civic;
+    if (modAudio) {
+      const cloned: EngineSoundProfile = {
+        ...baseProfile,
+        harmonicMultipliers: [...baseProfile.harmonicMultipliers] as [number, number, number],
+        oscGains: [...baseProfile.oscGains] as [number, number, number],
+        detuneCents: [...baseProfile.detuneCents] as [number, number, number],
+        subHarmonicGain: Math.min(0.65, baseProfile.subHarmonicGain + modAudio.subHarmonicBoost),
+        distortionAmount: Math.min(34, baseProfile.distortionAmount + modAudio.distortionBoost),
+        filterCutoffRedline: Math.min(9200, baseProfile.filterCutoffRedline + modAudio.cutoffRedlineBoost),
+        screamGainMax: Math.min(0.56, baseProfile.screamGainMax + modAudio.screamGainBoost),
+        electricWhineGainFactor: Math.min(0.5, baseProfile.electricWhineGainFactor + modAudio.electricWhineBoost),
+        turboGainFactor:
+          modAudio.turboGainOverride !== undefined ? modAudio.turboGainOverride : baseProfile.turboGainFactor,
+        superchargerGainFactor:
+          modAudio.superchargerGainOverride !== undefined
+            ? modAudio.superchargerGainOverride
+            : baseProfile.superchargerGainFactor ?? 0,
+      };
+      this.activeProfile = cloned;
+    } else {
+      this.activeProfile = baseProfile;
+    }
     this.applyEngineProfile();
   }
 
@@ -1228,6 +2511,80 @@ class SoundEngine {
         }
         this.isPreviewingRev = false;
         // Fade out engine sound
+        if (this.engineGain && this.ctx) {
+          this.engineGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.12);
+        }
+        if (this.electricWhineGain && this.ctx) {
+          this.electricWhineGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
+        }
+        if (callback) callback();
+      }
+    }, intervalMs);
+  }
+
+  /**
+   * Dyno rev sweep calibrated for road/supercars & EVs inside the Mechanic Shop
+   */
+  public previewStreetCarRev(
+    carId: string,
+    trimId?: string,
+    modAudio?: ModAudioOverrides,
+    maxRpm: number = 7400,
+    isDirectDrive: boolean = false,
+    callback?: () => void
+  ) {
+    this.resume();
+    this.setStreetCarEngineProfile(carId, trimId, modAudio);
+    if (this.previewIntervalId !== null) {
+      clearInterval(this.previewIntervalId);
+      this.previewIntervalId = null;
+    }
+
+    let progress = 0;
+    this.isPreviewingRev = true;
+    const intervalMs = 25;
+    const totalSteps = 92; // ~2.3s dyno pull
+    const idleRpm = Math.max(800, Math.round(maxRpm * 0.14));
+    const peakRpm = Math.max(4500, maxRpm);
+
+    this.previewIntervalId = window.setInterval(() => {
+      progress++;
+      const fraction = progress / totalSteps;
+      let targetRpm = idleRpm;
+      let targetThrottle = 0.15;
+
+      if (fraction < 0.20) {
+        const blip = Math.sin((fraction / 0.20) * Math.PI);
+        targetRpm = idleRpm + blip * (peakRpm * 0.42);
+        targetThrottle = 0.25 + blip * 0.55;
+      } else if (fraction < 0.55) {
+        const revFrac = (fraction - 0.20) / 0.35;
+        targetRpm = idleRpm + (peakRpm - idleRpm) * Math.pow(revFrac, 0.88) * 0.92;
+        targetThrottle = 1.0;
+      } else if (fraction < 0.82) {
+        if (!isDirectDrive && progress === Math.floor(totalSteps * 0.55)) {
+          this.playGearShift(false);
+        }
+        const revFrac2 = (fraction - 0.55) / 0.27;
+        targetRpm = isDirectDrive
+          ? peakRpm * (0.90 + revFrac2 * 0.10)
+          : peakRpm * (0.64 + revFrac2 * 0.36);
+        targetThrottle = 1.0;
+      } else {
+        const decayFrac = (fraction - 0.82) / 0.18;
+        targetRpm = peakRpm - decayFrac * (peakRpm - idleRpm);
+        targetThrottle = 0.0;
+      }
+
+      const simSpeed = (targetRpm / peakRpm) * 190;
+      this.updateEngine(targetRpm, targetThrottle, simSpeed, false, 0, false);
+
+      if (progress >= totalSteps) {
+        if (this.previewIntervalId !== null) {
+          clearInterval(this.previewIntervalId);
+          this.previewIntervalId = null;
+        }
+        this.isPreviewingRev = false;
         if (this.engineGain && this.ctx) {
           this.engineGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.12);
         }
@@ -1596,19 +2953,87 @@ class SoundEngine {
       p.id.startsWith('koenigsegg_') ||
       p.id.startsWith('bugatti_') ||
       p.id.startsWith('rimac_') ||
-      p.id.startsWith('mcmurtry_');
+      p.id.startsWith('mcmurtry_') ||
+      p.id.startsWith('rivian_') ||
+      p.id.startsWith('gmc_') ||
+      p.id.startsWith('ram_') ||
+      p.id.startsWith('ford_') ||
+      p.id.startsWith('jeep_') ||
+      p.id.startsWith('land_') ||
+      p.id.startsWith('range_') ||
+      p.id.startsWith('mercedes_') ||
+      p.id.startsWith('reliant_') ||
+      p.id.startsWith('fiat_') ||
+      p.id.startsWith('vw_') ||
+      p.id.startsWith('mini_') ||
+      p.id.startsWith('mazda_') ||
+      p.id.startsWith('subaru_') ||
+      p.id.startsWith('mitsubishi_') ||
+      p.id.startsWith('plymouth_') ||
+      p.id.startsWith('mclaren_') ||
+      p.id.startsWith('ferrari_') ||
+      p.id.startsWith('pagani_');
 
     const minRpm = isStreetProfile ? 750 : 2500;
     const maxRpm = isStreetProfile
-      ? p.id === 'porsche_911'
+      ? p.id === 'mcmurtry_speirling'
+        ? 23000
+        : p.id === 'rimac_nevera' || p.id.startsWith('rivian_') || p.id === 'gmc_hummer_ev_pickup'
+        ? 18000
+        : p.id === 'ferrari_laferrari'
+        ? 9250
+        : p.id === 'mazda_rx7_fd'
+        ? (p.name.includes('20B') ? 9200 : 8500)
+        : p.id === 'porsche_911'
         ? 9000
+        : p.id === 'pagani_huayra'
+        ? (p.name.includes('V12-R') ? 9000 : 6300)
+        : p.id === 'lamborghini_aventador'
+        ? 8700
         : p.id === 'chevy_corvette'
-        ? (p.name.includes('LT6') ? 8600 : 6600)
-        : p.id === 'lamborghini_huracan' || p.id === 'koenigsegg_jesko'
+        ? (p.name.includes('LT6') ? 8600 : p.name.includes('LT7') ? 8000 : 6600)
+        : p.id === 'lamborghini_huracan' || p.id === 'koenigsegg_jesko' || p.id === 'mclaren_p1'
         ? 8500
-        : p.id.includes('challenger') || p.id.includes('charger') || p.id.includes('camaro') || p.id.includes('escalade')
-        ? 6500
-        : 8200
+        : p.id === 'koenigsegg_regera' || p.id === 'koenigsegg_agera_rs'
+        ? 8250
+        : p.id === 'nissan_gtr_r34' || p.id === 'nissan_gtr_r34_ztune'
+        ? 8200
+        : p.id === 'honda_nsx'
+        ? (p.name.includes('Twin-Turbo') ? 7500 : 8000)
+        : p.id === 'honda_civic'
+        ? 7800
+        : p.id === 'mitsubishi_evo_ix'
+        ? 7600
+        : p.id === 'ford_mustang_gt' || p.id === 'mazda_miata'
+        ? 7500
+        : p.id === 'nissan_silvia_s15' ||
+          p.id === 'bmw_m4' ||
+          p.id === 'toyota_supra_mk4' ||
+          p.id === 'toyota_supra_mk5' ||
+          p.id === 'nissan_gtr_r35'
+        ? 7200
+        : p.id === 'bugatti_chiron_pur_sport' || p.id === 'bugatti_chiron_super_sport'
+        ? 6900
+        : p.id === 'vw_golf' ||
+          p.id === 'subaru_wrx' ||
+          p.id === 'lamborghini_urus_performante' ||
+          p.id === 'porsche_cayenne_turbo_gt' ||
+          p.id === 'range_rover_sv' ||
+          p.id === 'land_rover_defender_v8'
+        ? 6800
+        : p.id === 'toyota_camry'
+        ? 6600
+        : p.id === 'dodge_viper'
+        ? 6400
+        : p.id === 'plymouth_barracuda'
+        ? 6200
+        : p.id === 'vw_beetle'
+        ? (p.name.includes('1600i') ? 5000 : 6500)
+        : p.id === 'reliant_robin'
+        ? 5800
+        : p.id === 'toyota_tacoma_trd_pro' || p.id === 'toyota_land_cruiser'
+        ? 6000
+        : 6500
       : 15000;
 
     const clampedRpm = Math.max(minRpm, Math.min(maxRpm, safeRpm));
@@ -1711,7 +3136,12 @@ class SoundEngine {
 
     if (this.electricOsc && this.electricHarmonicOsc && this.electricFilter && this.electricWhineGain) {
       const speedNorm = Math.min(1.2, safeSpeed / 330);
-      const isElectricOrFanCar = p.id === 'rimac_nevera' || p.id === 'mcmurtry_speirling';
+      const isElectricOrFanCar =
+        p.id === 'rimac_nevera' ||
+        p.id === 'mcmurtry_speirling' ||
+        p.id === 'rivian_r1t_quad' ||
+        p.id === 'rivian_r1s_quad' ||
+        p.id === 'gmc_hummer_ev_pickup';
       let carrierHz = 2550 + speedNorm * 1650 + rpmNorm * 280;
       let harmonicHz = carrierHz * 1.498;
       let targetWhineVol = 0.0001;
@@ -1720,6 +3150,10 @@ class SoundEngine {
         carrierHz = p.electricWhineFreqBase + speedNorm * 1950 + rpmNorm * 950;
         harmonicHz = carrierHz * (p.id === 'mcmurtry_speirling' ? 1.62 : 1.5);
         targetWhineVol = p.electricWhineGainFactor * (0.45 + 0.55 * Math.max(safeThrottle, speedNorm * 0.75));
+      } else if (p.electricWhineGainFactor > 0.02 && isStreetProfile) {
+        carrierHz = p.electricWhineFreqBase + speedNorm * 1600 + rpmNorm * 700;
+        harmonicHz = carrierHz * 1.5;
+        targetWhineVol = p.electricWhineGainFactor * (0.25 + 0.75 * safeThrottle);
       } else if (ersActive && !isStreetProfile) {
         targetWhineVol = 0.19 * (0.65 + 0.35 * Math.min(1, speedNorm + 0.3));
       }
@@ -1756,6 +3190,11 @@ class SoundEngine {
     const isCombustionPerformanceCar =
       p.id !== 'rimac_nevera' &&
       p.id !== 'mcmurtry_speirling' &&
+      p.id !== 'rivian_r1t_quad' &&
+      p.id !== 'rivian_r1s_quad' &&
+      p.id !== 'gmc_hummer_ev_pickup' &&
+      !(p.id === 'reliant_robin' && !p.name.includes('Turbo')) &&
+      !(p.id === 'vw_beetle' && p.name.includes('1600i')) &&
       (p.distortionAmount >= 9 || p.subHarmonicGain >= 0.18);
     if (
       isCombustionPerformanceCar &&
@@ -1890,6 +3329,16 @@ class SoundEngine {
     if (!Number.isFinite(t)) return;
 
     const p = this.activeProfile || ENGINE_SOUND_PROFILES.ferrari;
+    if (
+      p.id === 'rimac_nevera' ||
+      p.id === 'mcmurtry_speirling' ||
+      p.id === 'rivian_r1t_quad' ||
+      p.id === 'rivian_r1s_quad' ||
+      p.id === 'gmc_hummer_ev_pickup' ||
+      p.id === 'koenigsegg_regera'
+    ) {
+      return;
+    }
     const isV10Works = p.id === 'works_inhouse';
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();

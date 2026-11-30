@@ -147,15 +147,10 @@ export const BBALL_POSITION_PROFILES: Record<BballPosition, BballPositionProfile
 
 export type FbPosition = 'QB' | 'RB' | 'WR' | 'LB' | 'CB';
 
-export const FB_POSITIONS: FbPosition[] = ['QB', 'RB', 'WR', 'LB', 'CB'];
+const FB_ROLES: FbPosition[] = ['QB', 'RB', 'WR', 'LB', 'CB'];
 
-export interface FbPositionProfile {
+interface FbRoleBaseline {
   pos: FbPosition;
-  title: string;
-  archetype: string;
-  jersey: string;
-  advantages: string[];
-  disadvantages: string[];
   throwAcc: number;
   throwPow: number;
   catchStat: number;
@@ -166,122 +161,12 @@ export interface FbPositionProfile {
   coverage: number;
 }
 
-export const FB_POSITION_PROFILES: Record<FbPosition, FbPositionProfile> = {
-  QB: {
-    pos: 'QB',
-    title: 'Quarterback',
-    archetype: 'Precision Pocket & Dual-Threat General',
-    jersey: '12',
-    advantages: [
-      'Widest pass green window & pinpoint deep accuracy',
-      'Fastest spiral velocity to beat closing DBs',
-      'Quick pocket scramble & spin-juke escape',
-    ],
-    disadvantages: [
-      'Lowest tackle radius & hit power on defense',
-      'Smaller pass-interception leap when usering MLB/DB',
-    ],
-    throwAcc: 94,
-    throwPow: 92,
-    catchStat: 64,
-    carry: 72,
-    speed: 79,
-    strength: 62,
-    tackle: 52,
-    coverage: 54,
-  },
-  RB: {
-    pos: 'RB',
-    title: 'Running Back',
-    archetype: 'Explosive Elusive Workhorse',
-    jersey: '22',
-    advantages: [
-      'Highest trucking strength & spin-juke tackle breaking',
-      'Blazing burst through sweep & checkdown lanes',
-      'Reliable YAC ball security in heavy traffic',
-    ],
-    disadvantages: [
-      'Tighter deep QB throw timing window',
-      'Below-average pass coverage & ball-hawking on D',
-    ],
-    throwAcc: 64,
-    throwPow: 68,
-    catchStat: 82,
-    carry: 95,
-    speed: 92,
-    strength: 89,
-    tackle: 68,
-    coverage: 60,
-  },
-  WR: {
-    pos: 'WR',
-    title: 'Wide Receiver',
-    archetype: 'Deep Threat Route Specialist',
-    jersey: '81',
-    advantages: [
-      'Fastest top-end sprint speed on routes & YAC',
-      'Sticky hands — sharply cuts DB pass breakups & picks',
-      'Great defensive catch radius for user interceptions',
-    ],
-    disadvantages: [
-      'Lighter tackle power against bruising RBs',
-      'Tighter QB throw timing meter under pressure',
-    ],
-    throwAcc: 60,
-    throwPow: 64,
-    catchStat: 96,
-    carry: 88,
-    speed: 96,
-    strength: 66,
-    tackle: 64,
-    coverage: 82,
-  },
-  LB: {
-    pos: 'LB',
-    title: 'Linebacker',
-    archetype: 'Hard-Hitting Defensive Captain',
-    jersey: '52',
-    advantages: [
-      'Widest dive-tackle & sack radius on defense',
-      'Crushing hit power — forces TFLs & 4th-down stops',
-      'Strong sideline pursuit & solid underneath coverage',
-    ],
-    disadvantages: [
-      'Lower offensive passing velocity & accuracy',
-      'Slightly slower top sprint than elite WRs/CBs',
-    ],
-    throwAcc: 56,
-    throwPow: 62,
-    catchStat: 70,
-    carry: 68,
-    speed: 84,
-    strength: 94,
-    tackle: 96,
-    coverage: 80,
-  },
-  CB: {
-    pos: 'CB',
-    title: 'Cornerback',
-    archetype: 'Lockdown Ball-Hawk Defender',
-    jersey: '21',
-    advantages: [
-      'Highest pass deflection & interception leap radius',
-      'Elite defensive sprint speed to blanket deep routes',
-      'Boosts WR separation & catch instincts too',
-    ],
-    disadvantages: [
-      'Lighter strength — smaller hit radius vs power RBs',
-      'Narrower QB deep throw window on offense',
-    ],
-    throwAcc: 54,
-    throwPow: 60,
-    catchStat: 84,
-    carry: 74,
-    speed: 95,
-    strength: 68,
-    tackle: 80,
-    coverage: 96,
-  },
+const FB_ROLE_BASELINES: Record<FbPosition, FbRoleBaseline> = {
+  QB: { pos: 'QB', throwAcc: 92, throwPow: 90, catchStat: 64, carry: 72, speed: 79, strength: 62, tackle: 52, coverage: 54 },
+  RB: { pos: 'RB', throwAcc: 64, throwPow: 68, catchStat: 82, carry: 93, speed: 91, strength: 88, tackle: 68, coverage: 60 },
+  WR: { pos: 'WR', throwAcc: 60, throwPow: 64, catchStat: 94, carry: 87, speed: 94, strength: 66, tackle: 64, coverage: 82 },
+  LB: { pos: 'LB', throwAcc: 56, throwPow: 62, catchStat: 70, carry: 68, speed: 84, strength: 92, tackle: 94, coverage: 80 },
+  CB: { pos: 'CB', throwAcc: 54, throwPow: 60, catchStat: 84, carry: 74, speed: 93, strength: 68, tackle: 80, coverage: 94 },
 };
 
 export interface BballRosterPlayer {
@@ -453,7 +338,6 @@ export interface SportsSeasonState {
   totalWeeks: number;
   playoffTeamsCount: number;
   playerPosition?: BballPosition;
-  fbPlayerPosition?: FbPosition;
   positionLocked?: boolean;
   myPlayer?: MyPlayerProgression;
   teams: LeagueTeam[];
@@ -651,7 +535,7 @@ const FB_START_OVR = 66;
 
 export function createStartingMyPlayer(
   sport: SeasonSportKey,
-  posInput?: BballPosition | FbPosition
+  posInput?: BballPosition
 ): MyPlayerProgression {
   if (sport === 'basketball') {
     const pos: BballPosition = BBALL_POSITIONS.includes(posInput as BballPosition)
@@ -687,31 +571,25 @@ export function createStartingMyPlayer(
     };
   }
 
-  const pos: FbPosition = FB_POSITIONS.includes(posInput as FbPosition)
-    ? (posInput as FbPosition)
-    : 'QB';
-  const prof = FB_POSITION_PROFILES[pos];
   const caps: Record<string, number> = {
-    throwAcc: clampStat(prof.throwAcc + (prof.throwAcc >= 85 ? 4 : 2), 48, 99),
-    throwPow: clampStat(prof.throwPow + (prof.throwPow >= 85 ? 4 : 2), 48, 99),
-    catchStat: clampStat(prof.catchStat + (prof.catchStat >= 85 ? 3 : 2), 48, 99),
-    carry: clampStat(prof.carry + (prof.carry >= 85 ? 4 : 2), 48, 99),
-    speed: clampStat(prof.speed + (prof.speed >= 85 ? 3 : 2), 54, 99),
-    strength: clampStat(prof.strength + (prof.strength >= 85 ? 4 : 2), 46, 99),
-    tackle: clampStat(prof.tackle + (prof.tackle >= 85 ? 3 : 2), 44, 99),
-    coverage: clampStat(prof.coverage + (prof.coverage >= 85 ? 3 : 2), 46, 99),
+    throwAcc: 94,
+    throwPow: 93,
+    catchStat: 92,
+    carry: 92,
+    speed: 94,
+    strength: 90,
+    tackle: 91,
+    coverage: 91,
   };
   const startStats: Record<string, number> = {};
   for (const k of Object.keys(caps)) {
-    startStats[k] = clampStat(caps[k] * 0.72 + 4, 42, 76);
+    startStats[k] = clampStat(caps[k] * 0.7 + 2, 60, 70);
   }
-  const avgCap = Object.values(caps).reduce((s, v) => s + v, 0) / 8;
-  const potential = clampStat(avgCap + 16, 92, 96);
   return {
     sport: 'football',
-    position: pos,
+    position: 'STAR',
     ovr: FB_START_OVR,
-    potential,
+    potential: 94,
     xp: 0,
     gamesPlayed: 0,
     stats: { ...startStats },
@@ -836,29 +714,28 @@ export function generateTeamRoster(
 export function generateFootballRoster(
   teamId: string,
   teamRating: number,
-  userPos?: FbPosition,
   myPlayer?: MyPlayerProgression
 ): FbRosterPlayer[] {
   const baseH = hashSeed(`fb_${teamId}`);
   const delta = teamRating - 82;
 
-  return FB_POSITIONS.map((pos, idx) => {
-    const prof = FB_POSITION_PROFILES[pos];
+  return FB_ROLES.map((pos, idx) => {
+    const prof = FB_ROLE_BASELINES[pos];
     const h = hashSeed(`fb_${teamId}_${pos}`);
-    const isUserSlot = teamId === 'player' && userPos === pos;
+    const isUserSlot = teamId === 'player' && idx === 0;
 
     if (isUserSlot) {
       const mp =
-        myPlayer && myPlayer.sport === 'football' && myPlayer.position === pos
+        myPlayer && myPlayer.sport === 'football'
           ? myPlayer
-          : createStartingMyPlayer('football', pos);
+          : createStartingMyPlayer('football');
       return {
         id: `${teamId}_${pos}`,
         name: 'YOU (MY PLAYER)',
         position: pos,
-        jersey: prof.jersey,
+        jersey: '12',
         isUser: true,
-        archetype: prof.archetype,
+        archetype: 'Two-Way Franchise Star',
         ovr: mp.ovr,
         potential: mp.potential,
         throwAcc: mp.stats.throwAcc ?? 64,
@@ -995,15 +872,11 @@ export function createFreshSportsSeason(
     isBball && carryMyPlayer && BBALL_POSITIONS.includes(carryMyPlayer.position as BballPosition)
       ? (carryMyPlayer.position as BballPosition)
       : 'PG';
-  const defaultFbPos: FbPosition =
-    !isBball && carryMyPlayer && FB_POSITIONS.includes(carryMyPlayer.position as FbPosition)
-      ? (carryMyPlayer.position as FbPosition)
-      : 'QB';
 
   const myPlayer: MyPlayerProgression =
     carryMyPlayer && carryMyPlayer.sport === sport
       ? JSON.parse(JSON.stringify(carryMyPlayer))
-      : createStartingMyPlayer(sport, isBball ? defaultBballPos : defaultFbPos);
+      : createStartingMyPlayer(sport, isBball ? defaultBballPos : undefined);
 
   const teams: LeagueTeam[] = tmpl.map((t) => {
     const teamRating =
@@ -1021,7 +894,7 @@ export function createFreshSportsSeason(
         ? generateTeamRoster(t.id, teamRating, t.id === 'player' ? defaultBballPos : undefined, t.id === 'player' ? myPlayer : undefined)
         : undefined,
       fbRoster: !isBball
-        ? generateFootballRoster(t.id, teamRating, t.id === 'player' ? defaultFbPos : undefined, t.id === 'player' ? myPlayer : undefined)
+        ? generateFootballRoster(t.id, teamRating, t.id === 'player' ? myPlayer : undefined)
         : undefined,
     };
   });
@@ -1038,7 +911,6 @@ export function createFreshSportsSeason(
     totalWeeks,
     playoffTeamsCount,
     playerPosition: isBball ? defaultBballPos : undefined,
-    fbPlayerPosition: !isBball ? defaultFbPos : undefined,
     positionLocked: false,
     myPlayer,
     teams,
@@ -1070,14 +942,17 @@ function normalizeSeasonState(raw: any, sport: SeasonSportKey): SportsSeasonStat
   }
 
   const pos: BballPosition = BBALL_POSITIONS.includes(raw.playerPosition) ? raw.playerPosition : 'PG';
-  const fbPos: FbPosition = FB_POSITIONS.includes(raw.fbPlayerPosition) ? raw.fbPlayerPosition : 'QB';
-  const activePos = sport === 'basketball' ? pos : fbPos;
 
   let myPlayer: MyPlayerProgression;
-  if (raw.myPlayer && typeof raw.myPlayer === 'object' && raw.myPlayer.sport === sport && raw.myPlayer.position === activePos) {
-    myPlayer = raw.myPlayer as MyPlayerProgression;
+  if (
+    raw.myPlayer &&
+    typeof raw.myPlayer === 'object' &&
+    raw.myPlayer.sport === sport &&
+    (sport === 'football' || raw.myPlayer.position === pos)
+  ) {
+    myPlayer = sport === 'football' ? { ...raw.myPlayer, position: 'STAR' } : (raw.myPlayer as MyPlayerProgression);
   } else {
-    myPlayer = createStartingMyPlayer(sport, activePos);
+    myPlayer = createStartingMyPlayer(sport, sport === 'basketball' ? pos : undefined);
   }
 
   const teams: LeagueTeam[] = raw.teams.map((t: LeagueTeam) => ({
@@ -1092,7 +967,7 @@ function normalizeSeasonState(raw: any, sport: SeasonSportKey): SportsSeasonStat
       sport === 'football'
         ? Array.isArray(t.fbRoster) && t.fbRoster.length === 5
           ? t.fbRoster
-          : generateFootballRoster(t.id, t.rating, t.id === 'player' ? fbPos : undefined, t.id === 'player' ? myPlayer : undefined)
+          : generateFootballRoster(t.id, t.rating, t.id === 'player' ? myPlayer : undefined)
         : undefined,
   }));
   const sorted = getSortedStandings(teams);
@@ -1120,8 +995,7 @@ function normalizeSeasonState(raw: any, sport: SeasonSportKey): SportsSeasonStat
     totalWeeks: expectedWeeks,
     playoffTeamsCount: expectedPlayoffs,
     playerPosition: sport === 'basketball' ? pos : undefined,
-    fbPlayerPosition: sport === 'football' ? fbPos : undefined,
-    positionLocked: Boolean(raw.positionLocked),
+    positionLocked: sport === 'basketball' ? Boolean(raw.positionLocked) : false,
     myPlayer,
     teams,
     schedule: raw.schedule,
@@ -1205,7 +1079,7 @@ function syncMyPlayerOntoPlayerTeam(season: SportsSeasonState): void {
       slot.rebound = mp.stats.rebound ?? slot.rebound;
     }
   } else if (season.sport === 'football' && pTeam.fbRoster) {
-    const slot = pTeam.fbRoster.find((r) => r.isUser || r.position === mp.position);
+    const slot = pTeam.fbRoster.find((r) => r.isUser) || pTeam.fbRoster[0];
     if (slot) {
       slot.isUser = true;
       slot.ovr = mp.ovr;
@@ -1225,8 +1099,7 @@ function syncMyPlayerOntoPlayerTeam(season: SportsSeasonState): void {
 export function getMyPlayerProgression(sport: SeasonSportKey): MyPlayerProgression {
   const season = getSportsSeason(sport);
   if (season.myPlayer) return season.myPlayer;
-  const pos = sport === 'basketball' ? season.playerPosition || 'PG' : season.fbPlayerPosition || 'QB';
-  return createStartingMyPlayer(sport, pos);
+  return createStartingMyPlayer(sport, sport === 'basketball' ? season.playerPosition || 'PG' : undefined);
 }
 
 export function setBasketballSeasonPosition(pos: BballPosition, lockNow: boolean): SportsSeasonState {
@@ -1248,29 +1121,6 @@ export function setBasketballSeasonPosition(pos: BballPosition, lockNow: boolean
   }
   season.lastUpdatedAt = Date.now();
   store.basketball = season;
-  saveSportsSeasonsStore(store);
-  return season;
-}
-
-export function setFootballSeasonPosition(pos: FbPosition, lockNow: boolean): SportsSeasonState {
-  const store = loadSportsSeasonsStore();
-  const season: SportsSeasonState = JSON.parse(JSON.stringify(store.football));
-  if (season.positionLocked) {
-    return season;
-  }
-  const switched = season.fbPlayerPosition !== pos;
-  season.fbPlayerPosition = pos;
-  season.positionLocked = lockNow;
-  if (switched || !season.myPlayer || season.myPlayer.position !== pos) {
-    season.myPlayer = createStartingMyPlayer('football', pos);
-  }
-  const pTeam = season.teams.find((t) => t.id === 'player');
-  if (pTeam) {
-    pTeam.fbRoster = generateFootballRoster('player', pTeam.rating, pos, season.myPlayer);
-    syncMyPlayerOntoPlayerTeam(season);
-  }
-  season.lastUpdatedAt = Date.now();
-  store.football = season;
   saveSportsSeasonsStore(store);
   return season;
 }
@@ -1307,12 +1157,13 @@ export function recordMyPlayerPerformance(
 ): { season: SportsSeasonState; gain: MyPlayerLastGain } {
   const store = loadSportsSeasonsStore();
   const season: SportsSeasonState = JSON.parse(JSON.stringify(store[sport]));
-  const activePos =
-    sport === 'basketball' ? season.playerPosition || 'PG' : season.fbPlayerPosition || 'QB';
+  const activePos = sport === 'basketball' ? season.playerPosition || 'PG' : 'STAR';
   const mp: MyPlayerProgression =
-    season.myPlayer && season.myPlayer.sport === sport && season.myPlayer.position === activePos
+    season.myPlayer &&
+    season.myPlayer.sport === sport &&
+    (sport === 'football' || season.myPlayer.position === activePos)
       ? season.myPlayer
-      : createStartingMyPlayer(sport, activePos);
+      : createStartingMyPlayer(sport, sport === 'basketball' ? (activePos as BballPosition) : undefined);
 
   let rawScore = 16 + (perf.won ? 24 : 5) + Math.max(0, perf.pointDiff) * 0.7;
   if (sport === 'basketball') {
@@ -1775,7 +1626,9 @@ export function recordPlayerSeasonMatchResult(
 ): SportsSeasonState {
   const store = loadSportsSeasonsStore();
   const season: SportsSeasonState = JSON.parse(JSON.stringify(store[sport]));
-  season.positionLocked = true;
+  if (sport === 'basketball') {
+    season.positionLocked = true;
+  }
 
   const applyPlayedBballBoxStats = (playerTeam: LeagueTeam, oppTeam: LeagueTeam) => {
     if (!gameBoxStats || gameBoxStats.length === 0) {

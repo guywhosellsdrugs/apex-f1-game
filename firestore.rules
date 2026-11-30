@@ -76,6 +76,7 @@ service cloud.firestore {
         'customPaintByCar',
         'unlockedTrimsByCar',
         'activeTrimByCar',
+        'carModsByCar',
         'completedMissions',
         'completedMissionIds',
         'totalEarnedCash',
@@ -102,6 +103,7 @@ service cloud.firestore {
              (!('customPaintByCar' in data) || (data.customPaintByCar is map && data.customPaintByCar.size() <= 64)) &&
              (!('unlockedTrimsByCar' in data) || (data.unlockedTrimsByCar is map && data.unlockedTrimsByCar.size() <= 64)) &&
              (!('activeTrimByCar' in data) || (data.activeTrimByCar is map && data.activeTrimByCar.size() <= 64)) &&
+             (!('carModsByCar' in data) || (data.carModsByCar is map && data.carModsByCar.size() <= 64)) &&
              data.completedMissions is int && data.completedMissions >= 0 && data.completedMissions <= 500 &&
              data.completedMissionIds is list && data.completedMissionIds.size() <= 100 &&
              data.totalEarnedCash is number && data.totalEarnedCash >= 0 && data.totalEarnedCash <= 1000000000 &&
@@ -180,6 +182,7 @@ service cloud.firestore {
             'customPaintByCar',
             'unlockedTrimsByCar',
             'activeTrimByCar',
+            'carModsByCar',
             'completedMissions',
             'completedMissionIds',
             'totalEarnedCash',

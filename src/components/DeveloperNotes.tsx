@@ -38,7 +38,7 @@ export const DEFAULT_DEVELOPER_NOTES: DeveloperNotesDocument = {
   announcementBanner:
     'Welcome to the official Developer Notes page! Every player in the game can read this message from the developer. Scroll to the bottom of the page to access the Developer Edit button.',
   mainNoteTag: 'OFFICIAL DEVELOPER NOTE',
-  mainNoteTitle: 'WELCOME TO APEX FORMULA — MESSAGE FROM THE DEVELOPER',
+  mainNoteTitle: 'WELCOME TO APEX: TRACK & METRO CITY — MESSAGE FROM THE DEVELOPER',
   mainNoteBody:
     'Thank you for playing! This is the official Developer Note in big letters for everyone who plays the game.\n\nWe are constantly expanding the career mode, physics simulation, custom F1 constructor management, and live pit-wall telemetry experience. Check out the dedicated Game Updates & Patch Notes tab for the full list of feature updates and changelogs!',
   updatedAt: 1730000000000,

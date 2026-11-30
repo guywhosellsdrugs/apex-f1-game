@@ -46,6 +46,7 @@ import {
   normalizeMetroCitySave,
   mergeMetroCitySlotLists,
 } from '../game/cityTrafficBuilder';
+import { CarModConfig, normalizeCarModConfig } from '../game/carMods';
 
 // Universal Environment Resolution:
 // Supports:
@@ -154,7 +155,81 @@ export interface FirestoreErrorInfo {
   };
 }
 
+// Firestore Write Quota Circuit-Breaker & Write Deduplication
+const FIRESTORE_QUOTA_STORAGE_KEY = 'apex26_firestore_write_quota_utc_day';
+const AUTO_CAREER_SYNC_MIN_MS = 45_000;
+const AUTO_METRO_SYNC_MIN_MS = 30_000;
+
+let firestoreWriteQuotaPausedUntil = 0;
+let lastAutoCareerSyncTs = 0;
+let lastAutoMetroSyncTs = 0;
+let lastSyncedCareerHash = '';
+let lastEnsuredMetroUserKey = '';
+const lastSyncedMetroSlotHashes = new Map<string, string>();
+const knownExistingMetroSlotIds = new Set<string>();
+
+function getCurrentUtcDay(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err).toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily write units')
+  );
+}
+
+export function isFirestoreWriteQuotaPaused(): boolean {
+  if (firestoreWriteQuotaPausedUntil > Date.now()) return true;
+  if (typeof window !== 'undefined') {
+    try {
+      const storedDay = localStorage.getItem(FIRESTORE_QUOTA_STORAGE_KEY);
+      if (storedDay === getCurrentUtcDay()) {
+        firestoreWriteQuotaPausedUntil = Date.now() + 30 * 60 * 1000;
+        return true;
+      } else if (storedDay) {
+        localStorage.removeItem(FIRESTORE_QUOTA_STORAGE_KEY);
+      }
+    } catch {}
+  }
+  return false;
+}
+
+export function markFirestoreQuotaExhausted(): void {
+  firestoreWriteQuotaPausedUntil = Date.now() + 60 * 60 * 1000;
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(FIRESTORE_QUOTA_STORAGE_KEY, getCurrentUtcDay());
+      window.dispatchEvent(
+        new CustomEvent('firestore-quota-exceeded', {
+          detail: {
+            projectId: resolvedFirebaseConfig.projectId,
+            databaseId: resolvedFirebaseConfig.firestoreDatabaseId || '(default)',
+          },
+        })
+      );
+    } catch {}
+  }
+}
+
+export function getFirestoreQuotaConsoleUrl(): string {
+  const pid = resolvedFirebaseConfig.projectId || 'gen-lang-client-0176844946';
+  const dbId = resolvedFirebaseConfig.firestoreDatabaseId || '(default)';
+  return `https://console.firebase.google.com/project/${encodeURIComponent(pid)}/firestore/databases/${encodeURIComponent(dbId)}/data?openUpgradeDialog=true`;
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreQuotaExhausted();
+    const quotaMsg = 'Daily free-tier Firestore write quota exceeded (resets next day). Saving to local backup.';
+    throw new Error(quotaMsg);
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -359,12 +434,13 @@ export interface CloudSaveResult {
 }
 
 export async function saveCareerToCloud(
-  data: Partial<CloudCareerData> & { fullSeason?: any; careerSlots?: any[] }
+  data: Partial<CloudCareerData> & { fullSeason?: any; careerSlots?: any[]; isAutoSync?: boolean }
 ): Promise<CloudSaveResult> {
+  const isAutoSync = Boolean(data.isAutoSync);
   let user = auth.currentUser;
   let uid = user?.uid;
 
-  if (!user) {
+  if (!user && !isAutoSync) {
     try {
       const cred = await signInAnonymously(auth);
       user = cred.user;
@@ -423,6 +499,7 @@ export async function saveCareerToCloud(
   }
   delete payload.fullSeason;
   delete payload.careerSlots;
+  delete payload.isAutoSync;
 
   const result: CloudSaveResult = {
     success: false,
@@ -438,37 +515,59 @@ export async function saveCareerToCloud(
     result.savedToLocal = true;
   } catch {}
 
+  const { updatedAt: _omitTs, ...hashSource } = payload;
+  const careerHash = JSON.stringify(hashSource);
+  const careerChanged = careerHash !== lastSyncedCareerHash;
+  const now = Date.now();
+
   // 2. Try Server backend (if running in dev/preview)
-  try {
-    const res = await fetch('/api/cloud/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json && json.success) {
-        result.savedToServer = true;
+  if (!isAutoSync || careerChanged) {
+    try {
+      const res = await fetch('/api/cloud/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && json.success) {
+          result.savedToServer = true;
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   let firestoreErr: string | undefined;
   let rtdbErr: string | undefined;
 
-  // 3. Save to Cloud Firestore
-  try {
-    const userDocRef = doc(db, 'users', effectiveUid);
-    await setDoc(userDocRef, { ...payload, updatedAt: serverTimestamp() }, { merge: true });
-    result.savedToFirestore = true;
+  // 3. Save to Cloud Firestore (skip unchanged auto-syncs, respect auto-sync cooldown & quota circuit-breaker)
+  const quotaPaused = isFirestoreWriteQuotaPaused();
+  const autoCooldownOk = !isAutoSync || (careerChanged && now - lastAutoCareerSyncTs >= AUTO_CAREER_SYNC_MIN_MS);
+  if (quotaPaused && isAutoSync) {
+    firestoreErr = 'Daily free-tier Firestore write quota reached (resets tomorrow). Saved locally.';
+  } else if (!autoCooldownOk || (isAutoSync && !careerChanged)) {
     result.success = true;
-  } catch (err: any) {
-    firestoreErr = err?.message || String(err);
-    console.warn('[Firebase] Firestore write failed:', firestoreErr);
+  } else {
+    try {
+      const userDocRef = doc(db, 'users', effectiveUid);
+      await setDoc(userDocRef, { ...payload, updatedAt: serverTimestamp() }, { merge: true });
+      lastSyncedCareerHash = careerHash;
+      lastAutoCareerSyncTs = now;
+      result.savedToFirestore = true;
+      result.success = true;
+    } catch (err: any) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted();
+        firestoreErr = 'Daily free-tier Firestore write quota reached (resets tomorrow). Saved to local backup.';
+      } else {
+        firestoreErr = err?.message || String(err);
+        console.warn('[Firebase] Firestore write failed:', firestoreErr);
+      }
+    }
   }
 
   // 4. Save to Realtime Database (for users who enabled Realtime Database in test mode)
-  if (rtdb) {
+  if (rtdb && (!isAutoSync || careerChanged)) {
     try {
       await rtdbSet(rtdbRef(rtdb, `users/${effectiveUid}`), payload);
       result.savedToRtdb = true;
@@ -480,7 +579,7 @@ export async function saveCareerToCloud(
   }
 
   // If neither Firebase target succeeded, provide a descriptive error message
-  if (!result.savedToFirestore && !result.savedToRtdb) {
+  if (!result.savedToFirestore && !result.savedToRtdb && !result.success) {
     result.error = firestoreErr || rtdbErr || 'Could not reach Firebase database.';
   }
 
@@ -553,23 +652,29 @@ export async function recordCircuitLapTime(record: Omit<CloudLapRecord, 'userId'
   if (!user) return;
 
   const recordId = `${user.uid}_${Date.now()}`;
-  try {
-    await setDoc(doc(db, 'leaderboards', record.circuitId, 'records', recordId), {
-      ...record,
-      userId: user.uid,
-      createdAt: serverTimestamp(),
-    });
-  } catch (err) {
-    // Also save to RTDB if available
-    if (rtdb) {
-      try {
-        await rtdbSet(rtdbRef(rtdb, `leaderboards/${record.circuitId}/${recordId}`), {
-          ...record,
-          userId: user.uid,
-          createdAt: Date.now(),
-        });
-      } catch {}
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      await setDoc(doc(db, 'leaderboards', record.circuitId, 'records', recordId), {
+        ...record,
+        userId: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      return;
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted();
+      }
     }
+  }
+  // Fallback to RTDB if available
+  if (rtdb) {
+    try {
+      await rtdbSet(rtdbRef(rtdb, `leaderboards/${record.circuitId}/${recordId}`), {
+        ...record,
+        userId: user.uid,
+        createdAt: Date.now(),
+      });
+    } catch {}
   }
 }
 
@@ -722,9 +827,13 @@ export async function saveGlobalDeveloperNotes(
   } catch {}
 
   // 3. Save to Cloud Firestore so every player sees it live
-  try {
-    await setDoc(doc(db, 'rooms', DEV_NOTES_DOC_ID), payload, { merge: true });
-  } catch {}
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      await setDoc(doc(db, 'rooms', DEV_NOTES_DOC_ID), payload, { merge: true });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+    }
+  }
 
   // 4. Save to RTDB if configured
   if (rtdb) {
@@ -846,13 +955,17 @@ export async function submitGlobalBugReport(input: {
   } catch {}
 
   // 3. Save to Cloud Firestore so the developer can view reports from any device
-  try {
-    await setDoc(
-      doc(db, 'rooms', BUG_REPORTS_DOC_ID),
-      { reports: merged, updatedAt: now },
-      { merge: true }
-    );
-  } catch {}
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, 'rooms', BUG_REPORTS_DOC_ID),
+        { reports: merged, updatedAt: now },
+        { merge: true }
+      );
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+    }
+  }
 
   // 4. Save to RTDB if available
   if (rtdb) {
@@ -987,12 +1100,16 @@ export async function saveGlobalBugReportsWithPin(
   } catch {}
 
   // 3. Save to Cloud Firestore
-  try {
-    await setDoc(doc(db, 'rooms', BUG_REPORTS_DOC_ID), {
-      reports: cleaned,
-      updatedAt: now,
-    });
-  } catch {}
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      await setDoc(doc(db, 'rooms', BUG_REPORTS_DOC_ID), {
+        reports: cleaned,
+        updatedAt: now,
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted();
+    }
+  }
 
   // 4. Save to RTDB
   if (rtdb) {
@@ -1055,6 +1172,13 @@ function buildNativeMetroCitySlotPayload(slot: MetroCitySaveSlot, uid: string) {
     }
   }
 
+  const carModsByCar: Record<string, CarModConfig> = {};
+  for (const [k, v] of Object.entries(s.carModsByCar || {}).slice(0, 64)) {
+    if (typeof k === 'string' && k && v && typeof v === 'object') {
+      carModsByCar[k.slice(0, 64)] = normalizeCarModConfig(v);
+    }
+  }
+
   const houseFurnishings: Record<string, string[]> = {};
   for (const [houseId, items] of Object.entries(s.houseFurnishings || {}).slice(0, 64)) {
     if (typeof houseId === 'string' && houseId && Array.isArray(items)) {
@@ -1075,6 +1199,7 @@ function buildNativeMetroCitySlotPayload(slot: MetroCitySaveSlot, uid: string) {
     customPaintByCar,
     unlockedTrimsByCar,
     activeTrimByCar,
+    carModsByCar,
     completedMissions: Math.max(0, Math.min(500, Math.round(s.completedMissions || completedMissionIds.length))),
     completedMissionIds,
     totalEarnedCash: Number.isFinite(s.totalEarnedCash) ? Math.max(0, Math.min(1000000000, s.totalEarnedCash)) : 5000,
@@ -1091,6 +1216,9 @@ function buildNativeMetroCitySlotPayload(slot: MetroCitySaveSlot, uid: string) {
 }
 
 async function ensureUserDocForMetroCity(user: FirebaseUser, activeSlotId: string): Promise<void> {
+  const ensureKey = `${user.uid}:${activeSlotId}`;
+  if (lastEnsuredMetroUserKey === ensureKey) return;
+
   const userRef = doc(db, 'users', user.uid);
   const snap = await getDoc(userRef);
   const safeDisplayName = ((user.displayName || 'Metro City Driver').trim() || 'Metro City Driver').slice(0, 80);
@@ -1106,14 +1234,17 @@ async function ensureUserDocForMetroCity(user: FirebaseUser, activeSlotId: strin
     });
   } else {
     const existing = snap.data() || {};
-    await updateDoc(userRef, {
-      uid: existing.uid || user.uid,
-      displayName: (typeof existing.displayName === 'string' && existing.displayName.trim() ? existing.displayName : safeDisplayName).slice(0, 80),
-      cashBalance: typeof existing.cashBalance === 'number' ? existing.cashBalance : 5000,
-      activeMetroCitySlotId: activeSlotId.slice(0, 64),
-      updatedAt: serverTimestamp(),
-    });
+    if (existing.activeMetroCitySlotId !== activeSlotId.slice(0, 64) || !existing.uid || !existing.displayName) {
+      await updateDoc(userRef, {
+        uid: existing.uid || user.uid,
+        displayName: (typeof existing.displayName === 'string' && existing.displayName.trim() ? existing.displayName : safeDisplayName).slice(0, 80),
+        cashBalance: typeof existing.cashBalance === 'number' ? existing.cashBalance : 5000,
+        activeMetroCitySlotId: activeSlotId.slice(0, 64),
+        updatedAt: serverTimestamp(),
+      });
+    }
   }
+  lastEnsuredMetroUserKey = ensureKey;
 }
 
 export interface MetroCityCloudSyncResult {
@@ -1126,7 +1257,9 @@ export interface MetroCityCloudSyncResult {
 export async function saveMetroCitySlotsToCloud(
   slotsOverride?: MetroCitySaveSlot[],
   activeSlotIdOverride?: string,
-  allowGuestSignIn = false
+  allowGuestSignIn = false,
+  isAutoSync = false,
+  bypassCooldown = false
 ): Promise<MetroCityCloudSyncResult> {
   let user = auth.currentUser;
   if (!user && allowGuestSignIn) {
@@ -1143,9 +1276,48 @@ export async function saveMetroCitySlotsToCloud(
   const slots = slotsOverride && slotsOverride.length > 0 ? slotsOverride : loadMetroCitySlots();
   const activeSlotId = activeSlotIdOverride || getActiveMetroCitySlotId(slots);
 
+  // Deduplicate: identify only slots that changed since last cloud sync
+  const preparedSlots = slots.map((slot) => {
+    const nativePayload = buildNativeMetroCitySlotPayload(slot, user!.uid);
+    const slotKey = `${user!.uid}:${nativePayload.slotId}`;
+    const payloadHash = JSON.stringify(nativePayload);
+    const changed = lastSyncedMetroSlotHashes.get(slotKey) !== payloadHash;
+    return { nativePayload, slotKey, payloadHash, changed };
+  });
+
+  const activeChanged = lastEnsuredMetroUserKey !== `${user.uid}:${activeSlotId}`;
+  const anyDirty = activeChanged || preparedSlots.some((s) => s.changed);
+
+  if (!anyDirty && isAutoSync) {
+    return { success: true, syncedCount: 0, uid: user.uid };
+  }
+
+  const now = Date.now();
+  if (isAutoSync && !bypassCooldown && now - lastAutoMetroSyncTs < AUTO_METRO_SYNC_MIN_MS) {
+    return { success: true, syncedCount: 0, uid: user.uid };
+  }
+
+  if (isFirestoreWriteQuotaPaused() && isAutoSync) {
+    return {
+      success: false,
+      syncedCount: 0,
+      uid: user.uid,
+      error: 'Daily free-tier Firestore write quota reached (resets tomorrow). Metro City saves remain safe locally.',
+    };
+  }
+
   try {
     await ensureUserDocForMetroCity(user, activeSlotId);
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaExhausted();
+      return {
+        success: false,
+        syncedCount: 0,
+        uid: user.uid,
+        error: 'Daily free-tier Firestore write quota exceeded (resets next day). Saving to local backup.',
+      };
+    }
     return {
       success: false,
       syncedCount: 0,
@@ -1155,13 +1327,19 @@ export async function saveMetroCitySlotsToCloud(
   }
 
   let syncedCount = 0;
-  for (const slot of slots) {
-    const nativePayload = buildNativeMetroCitySlotPayload(slot, user.uid);
+  for (const item of preparedSlots) {
+    if (!item.changed) continue;
+    const { nativePayload, slotKey, payloadHash } = item;
     const slotPath = `users/${user.uid}/metroCitySaves/${nativePayload.slotId}`;
     const slotRef = doc(db, 'users', user.uid, 'metroCitySaves', nativePayload.slotId);
     try {
-      const existingSnap = await getDoc(slotRef);
-      if (existingSnap.exists()) {
+      let existsInCloud = knownExistingMetroSlotIds.has(slotKey);
+      if (!existsInCloud) {
+        const existingSnap = await getDoc(slotRef);
+        existsInCloud = existingSnap.exists();
+        if (existsInCloud) knownExistingMetroSlotIds.add(slotKey);
+      }
+      if (existsInCloud) {
         await updateDoc(slotRef, {
           ...nativePayload,
           updatedAt: serverTimestamp(),
@@ -1172,9 +1350,20 @@ export async function saveMetroCitySlotsToCloud(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        knownExistingMetroSlotIds.add(slotKey);
       }
+      lastSyncedMetroSlotHashes.set(slotKey, payloadHash);
       syncedCount++;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted();
+        return {
+          success: false,
+          syncedCount,
+          uid: user.uid,
+          error: 'Daily free-tier Firestore write quota exceeded (resets next day). Saving to local backup.',
+        };
+      }
       try {
         handleFirestoreError(err, OperationType.WRITE, slotPath);
       } catch (wrappedErr: any) {
@@ -1188,6 +1377,7 @@ export async function saveMetroCitySlotsToCloud(
     }
   }
 
+  lastAutoMetroSyncTs = Date.now();
   return { success: true, syncedCount, uid: user.uid };
 }
 
@@ -1206,6 +1396,7 @@ export async function loadMetroCitySlotsFromCloud(): Promise<{
       const data = userSnap.data();
       if (typeof data?.activeMetroCitySlotId === 'string' && data.activeMetroCitySlotId) {
         cloudActiveSlotId = data.activeMetroCitySlotId;
+        lastEnsuredMetroUserKey = `${user.uid}:${cloudActiveSlotId}`;
       }
     }
   } catch {}
@@ -1217,13 +1408,18 @@ export async function loadMetroCitySlotsFromCloud(): Promise<{
     const now = Date.now();
     const loaded: MetroCitySaveSlot[] = snap.docs.map((d) => {
       const raw = d.data() || {};
-      return {
+      const slot: MetroCitySaveSlot = {
         slotId: String(raw.slotId || d.id),
         slotName: typeof raw.slotName === 'string' && raw.slotName.trim() ? raw.slotName : 'Metro City Save',
         createdAt: toMillis(raw.createdAt, now),
         updatedAt: toMillis(raw.updatedAt, now),
         state: normalizeMetroCitySave(raw),
       };
+      const nativePayload = buildNativeMetroCitySlotPayload(slot, user.uid);
+      const slotKey = `${user.uid}:${nativePayload.slotId}`;
+      knownExistingMetroSlotIds.add(slotKey);
+      lastSyncedMetroSlotHashes.set(slotKey, JSON.stringify(nativePayload));
+      return slot;
     });
     return { slots: loaded, activeSlotId: cloudActiveSlotId, uid: user.uid };
   } catch (err) {
@@ -1252,23 +1448,41 @@ export async function syncAndMergeMetroCitySlotsWithCloud(
   saveMetroCitySlots(merged, true);
 
   let syncedCloud = cloudRes.slots.length > 0;
-  if (pushMergedToCloud && merged.length > 0) {
-    const pushRes = await saveMetroCitySlotsToCloud(merged, chosenActiveId, false);
-    syncedCloud = pushRes.success;
+  // Only push back to Firestore if something locally differs from what we just pulled from Firestore!
+  const uid = cloudRes.uid || auth.currentUser?.uid || '';
+  const hasCloudDiff =
+    uid !== '' &&
+    (cloudRes.activeSlotId !== chosenActiveId ||
+      merged.some((slot) => {
+        const nativePayload = buildNativeMetroCitySlotPayload(slot, uid);
+        const slotKey = `${uid}:${nativePayload.slotId}`;
+        return lastSyncedMetroSlotHashes.get(slotKey) !== JSON.stringify(nativePayload);
+      }));
+
+  if (pushMergedToCloud && merged.length > 0 && hasCloudDiff && !isFirestoreWriteQuotaPaused()) {
+    const pushRes = await saveMetroCitySlotsToCloud(merged, chosenActiveId, false, true);
+    syncedCloud = syncedCloud || pushRes.success;
   }
   return { slots: merged, activeSlotId: chosenActiveId, syncedCloud };
 }
 
 export async function deleteMetroCitySlotFromCloud(slotId: string): Promise<boolean> {
   const user = auth.currentUser;
-  if (!user) return false;
+  if (!user || isFirestoreWriteQuotaPaused()) return false;
   const cleanId = String(slotId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 64);
   if (!cleanId) return false;
+  const slotKey = `${user.uid}:${cleanId}`;
   try {
     await deleteDoc(doc(db, 'users', user.uid, 'metroCitySaves', cleanId));
+    knownExistingMetroSlotIds.delete(slotKey);
+    lastSyncedMetroSlotHashes.delete(slotKey);
     return true;
   } catch (err) {
-    console.warn('[Firebase] Metro City cloud slot delete notice:', err);
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaExhausted();
+    } else {
+      console.warn('[Firebase] Metro City cloud slot delete notice:', err);
+    }
     return false;
   }
 }

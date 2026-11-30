@@ -188,8 +188,15 @@ export const BroadcastHUD: React.FC<BroadcastHUDProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`;
   };
 
-  // Shift light LED calculations (15 LEDs total: 5 Green, 5 Red, 5 Blue)
-  const rpmFraction = Math.max(0, Math.min(1, (telemetry.rpm - 5000) / 9500));
+  // Shift light / Powerband LED calculations (15 LEDs total: 5 Green, 5 Red, 5 Blue)
+  const effectiveMaxRpm = Math.max(5000, telemetry?.maxRpm || 15000);
+  const minLedRpm = telemetry?.isSingleSpeed && telemetry?.transmissionType === 'EV'
+    ? 500
+    : effectiveMaxRpm >= 14000
+    ? 5000
+    : Math.round(effectiveMaxRpm * 0.25);
+  const maxLedRpm = effectiveMaxRpm >= 14000 && !telemetry?.isSingleSpeed ? 14500 : effectiveMaxRpm * 0.96;
+  const rpmFraction = Math.max(0, Math.min(1, ((telemetry?.rpm ?? 0) - minLedRpm) / Math.max(1000, maxLedRpm - minLedRpm)));
   const activeLeds = Math.round(rpmFraction * 15);
 
   // Dynamic timing tower with live real-time position and accurate seconds gaps
@@ -428,69 +435,106 @@ export const BroadcastHUD: React.FC<BroadcastHUDProps> = ({
 
         {/* Core Telemetry Row: Gear + Force-Shift Controls, Digital Speed, Pedal Pressure Bars */}
         <div className="flex items-center justify-between gap-3 w-full">
-          {/* Gear Readout + [F] Shift Up / [V] Shift Down + Explicit AUTO / MANUAL Selector */}
+          {/* Gear Readout + [F] Shift Up / [V] Shift Down + Explicit AUTO / MANUAL Selector (or Direct Drive / 1-Speed EV readout) */}
           <div className={`flex flex-col items-center border rounded-xl px-2.5 py-1.5 min-w-[88px] ${subSurface}`}>
             <div className="flex items-center justify-between w-full gap-1 mb-0.5">
               <span className={`text-[8px] uppercase tracking-wider font-bold ${mutedText}`}>
-                GEAR
+                {telemetry.isSingleSpeed ? 'DRIVE' : 'GEAR'}
               </span>
-              <div className="flex items-center bg-zinc-900/90 rounded p-0.5 border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (telemetry.manualGearMode && onToggleManualGear) {
-                      onToggleManualGear();
-                    }
-                  }}
-                  className={`px-1.5 py-0.2 rounded text-[7px] font-mono font-black uppercase cursor-pointer transition-colors ${
-                    !telemetry.manualGearMode
-                      ? 'bg-emerald-500 text-black'
-                      : 'text-zinc-400 hover:text-white'
+              {telemetry.isSingleSpeed ? (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[7px] font-mono font-black uppercase border ${
+                    telemetry.transmissionType === 'DIRECT_DRIVE'
+                      ? 'bg-amber-500/20 text-amber-400 border-amber-400/30'
+                      : 'bg-cyan-500/20 text-cyan-300 border-cyan-400/30'
                   }`}
-                  title="Automatic Mode: Shifts automatically AND lets you force-shift up/down anytime with [F] / [V]"
+                  title={
+                    telemetry.transmissionType === 'DIRECT_DRIVE'
+                      ? 'Koenigsegg Direct Drive (KDD): Single-speed gearless transmission'
+                      : 'Electric Single-Speed Direct Drive: No multi-speed gears'
+                  }
                 >
-                  AUTO
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!telemetry.manualGearMode && onToggleManualGear) {
-                      onToggleManualGear();
-                    }
-                  }}
-                  className={`px-1.5 py-0.2 rounded text-[7px] font-mono font-black uppercase cursor-pointer transition-colors ${
-                    telemetry.manualGearMode
-                      ? 'bg-amber-500 text-black'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                  title="Manual Mode: Only shifts when you press [F] (Shift Up) or [V] (Shift Down)"
-                >
-                  MAN
-                </button>
-              </div>
+                  {telemetry.transmissionType === 'DIRECT_DRIVE' ? 'DIRECT' : '1-SPD'}
+                </span>
+              ) : (
+                <div className="flex items-center bg-zinc-900/90 rounded p-0.5 border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (telemetry.manualGearMode && onToggleManualGear) {
+                        onToggleManualGear();
+                      }
+                    }}
+                    className={`px-1.5 py-0.2 rounded text-[7px] font-mono font-black uppercase cursor-pointer transition-colors ${
+                      !telemetry.manualGearMode
+                        ? 'bg-emerald-500 text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                    title="Automatic Mode: Shifts automatically AND lets you force-shift up/down anytime with [F] / [V]"
+                  >
+                    AUTO
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!telemetry.manualGearMode && onToggleManualGear) {
+                        onToggleManualGear();
+                      }
+                    }}
+                    className={`px-1.5 py-0.2 rounded text-[7px] font-mono font-black uppercase cursor-pointer transition-colors ${
+                      telemetry.manualGearMode
+                        ? 'bg-amber-500 text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                    title="Manual Mode: Only shifts when you press [F] (Shift Up) or [V] (Shift Down)"
+                  >
+                    MAN
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5 mt-0.5">
-              <button
-                type="button"
-                onClick={onForceShiftDown}
-                className="px-1.5 py-0.5 rounded bg-zinc-800/90 hover:bg-amber-500 hover:text-black text-zinc-300 text-[9px] font-mono font-black cursor-pointer transition-colors border border-white/10"
-                title="Force Shift Gear Down (Default Key: [V] — works in both AUTO and MANUAL)"
-              >
-                V-
-              </button>
-              <span className="text-3xl font-black text-amber-500 font-mono tabular-nums leading-none min-w-[24px] text-center">
-                {telemetry.gear === 0 ? 'R' : telemetry.gear === -1 ? 'R' : telemetry.gear}
-              </span>
-              <button
-                type="button"
-                onClick={onForceShiftUp}
-                className="px-1.5 py-0.5 rounded bg-zinc-800/90 hover:bg-amber-500 hover:text-black text-zinc-300 text-[9px] font-mono font-black cursor-pointer transition-colors border border-white/10"
-                title="Force Shift Gear Up (Default Key: [F] — works in both AUTO and MANUAL)"
-              >
-                F+
-              </button>
-            </div>
+            {telemetry.isSingleSpeed ? (
+              <div className="flex items-center justify-center mt-0.5">
+                <span
+                  className={`text-3xl font-black font-mono tabular-nums leading-none min-w-[36px] text-center ${
+                    telemetry.gear === 0 || telemetry.gear === -1
+                      ? 'text-red-400'
+                      : telemetry.transmissionType === 'DIRECT_DRIVE'
+                      ? 'text-amber-400'
+                      : 'text-cyan-400'
+                  }`}
+                >
+                  {telemetry.gear === 0 || telemetry.gear === -1
+                    ? 'R'
+                    : telemetry.transmissionType === 'DIRECT_DRIVE'
+                    ? 'DD'
+                    : 'D'}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <button
+                  type="button"
+                  onClick={onForceShiftDown}
+                  className="px-1.5 py-0.5 rounded bg-zinc-800/90 hover:bg-amber-500 hover:text-black text-zinc-300 text-[9px] font-mono font-black cursor-pointer transition-colors border border-white/10"
+                  title="Force Shift Gear Down (Default Key: [V] — works in both AUTO and MANUAL)"
+                >
+                  V-
+                </button>
+                <span className="text-3xl font-black text-amber-500 font-mono tabular-nums leading-none min-w-[24px] text-center">
+                  {telemetry.gear === 0 ? 'R' : telemetry.gear === -1 ? 'R' : telemetry.gear}
+                </span>
+                <button
+                  type="button"
+                  onClick={onForceShiftUp}
+                  className="px-1.5 py-0.5 rounded bg-zinc-800/90 hover:bg-amber-500 hover:text-black text-zinc-300 text-[9px] font-mono font-black cursor-pointer transition-colors border border-white/10"
+                  title="Force Shift Gear Up (Default Key: [F] — works in both AUTO and MANUAL)"
+                >
+                  F+
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Authoritative Digital Speed Readout */}

@@ -183,7 +183,7 @@ export const FirebaseCloudModal: React.FC<FirebaseCloudModalProps> = ({
         });
       } else {
         setStatusMessage({
-          text: `Saved to local backup. Firebase write failed: ${res.error || 'Check rules & env vars'}.`,
+          text: `Saved to local backup. ${res.error || 'Firebase write unavailable — check rules or daily free quota.'}`,
           type: 'error',
         });
       }
