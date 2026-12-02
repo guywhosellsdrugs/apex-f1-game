@@ -31,6 +31,7 @@ import {
   CITY_CAR_MEET_ZONES,
   CITY_MECHANIC_SHOPS,
   applyPlayerStreetCarVisual,
+  updateVehicleLighting,
   getEffectiveStreetCarSpec,
   StreetCarFilterBucket,
   getStreetCarCategoryBucket,
@@ -70,7 +71,13 @@ import { OutdoorFieldJobModal } from './InteriorMiniGames';
 import { flushSportsSeasonsStorage } from '../game/sportsSeasons';
 import { MarylandGoogleMapModal } from './MarylandGoogleMapModal';
 import { MechanicShopOverlay, MechanicCamAngle } from './MechanicShopOverlay';
-import { multiplayerService, RoomPublicState } from '../services/multiplayerService';
+import {
+  multiplayerService,
+  RoomPublicState,
+  MetroPeerState,
+  MetroRobberyAlert,
+  MetroCrewInviteEvent,
+} from '../services/multiplayerService';
 import { recordCircuitLapTime } from '../services/firebase';
 import {
   GraphicsQuality,
@@ -244,6 +251,8 @@ interface RaceViewProps {
   isMultiplayer?: boolean;
   multiplayerRoom?: RoomPublicState | null;
   onOpenControls?: () => void;
+  onOpenMetroMultiplayer?: () => void;
+  onOpenHeistArena?: () => void;
   isQualifyingMode?: boolean;
   qualifyingGhostDelay3s?: boolean;
   startingGridSlot?: number;
@@ -278,6 +287,8 @@ export const RaceView: React.FC<RaceViewProps> = ({
   isMultiplayer = false,
   multiplayerRoom = null,
   onOpenControls,
+  onOpenMetroMultiplayer,
+  onOpenHeistArena,
   isQualifyingMode = false,
   qualifyingGhostDelay3s = true,
   startingGridSlot,
@@ -360,8 +371,8 @@ export const RaceView: React.FC<RaceViewProps> = ({
     });
   }, []);
 
-  // Strictly Practice Mode Only: Optimal Racing Line & Braking/Acceleration Assist + Live Bot Removal
   const isCityDrivingMode = circuit.id === 'city_driving_metro';
+  const isCityMultiplayer = Boolean(isCityDrivingMode && isMultiplayer && multiplayerRoom?.mode === 'metro_city');
   const isOpenFieldMode = circuit.id === 'open_field_proving_ground' || isCityDrivingMode;
   const isStrictPracticeMode = Boolean(isPracticeMode && !isQualifyingMode && !isMultiplayer && !isOpenFieldMode);
   const [showPracticeRacingLine, setShowPracticeRacingLine] = useState<boolean>(isStrictPracticeMode);
@@ -369,6 +380,60 @@ export const RaceView: React.FC<RaceViewProps> = ({
   const [activePracticeBots, setActivePracticeBots] = useState<number>(isOpenFieldMode ? 0 : (practiceBotCount ?? 19));
   const [openFieldStats, setOpenFieldStats] = useState<PhysicsEngine['openFieldStats'] | null>(null);
   const [cityPursuitStats, setCityPursuitStats] = useState<PhysicsEngine['cityPursuitStats'] | null>(null);
+  const [liveMetroRoom, setLiveMetroRoom] = useState<RoomPublicState | null>(() =>
+    multiplayerRoom?.mode === 'metro_city' ? multiplayerRoom : null
+  );
+  const [metroRobberyAlerts, setMetroRobberyAlerts] = useState<Array<MetroRobberyAlert & { receivedAt: number; isCrewHeist?: boolean }>>([]);
+  const [metroCrewInvite, setMetroCrewInvite] = useState<MetroCrewInviteEvent | null>(null);
+  const [metroPeersHudCount, setMetroPeersHudCount] = useState<number>(0);
+
+  const syncCrewStateToPhysics = useCallback((roomState: RoomPublicState | null, engine: PhysicsEngine | null) => {
+    if (!roomState || roomState.mode !== 'metro_city' || !engine) return;
+    const localId = multiplayerService.getLocalPlayerId();
+    const localPlayer = roomState.players.find((p) => p.id === localId);
+    const crewCounts: Record<string, number> = {};
+    for (const pl of roomState.players) {
+      if (pl.crewId) {
+        crewCounts[pl.crewId] = (crewCounts[pl.crewId] || 0) + 1;
+      }
+    }
+    const maxCrewCountInServer = Math.max(1, ...Object.values(crewCounts));
+    const localCrewCount = localPlayer?.crewId ? Math.max(1, crewCounts[localPlayer.crewId] || 1) : 1;
+    engine.setMultiplayerCrewInfo({
+      crewId: localPlayer?.crewId || null,
+      crewName: localPlayer?.crewName || null,
+      localCrewCount,
+      maxCrewCountInServer,
+    });
+  }, []);
+
+  useEffect(() => {
+    setLiveMetroRoom(multiplayerRoom?.mode === 'metro_city' ? multiplayerRoom : null);
+    if (!isCityMultiplayer) {
+      setMetroRobberyAlerts([]);
+      setMetroCrewInvite(null);
+      setMetroPeersHudCount(0);
+    } else if (physicsRef.current) {
+      physicsRef.current.setMultiplayerAiPoliceDisabled(multiplayerRoom?.aiPoliceEnabled === false);
+      syncCrewStateToPhysics(multiplayerRoom, physicsRef.current);
+    }
+  }, [isCityMultiplayer, multiplayerRoom, syncCrewStateToPhysics]);
+
+  useEffect(() => {
+    if (!isCityMultiplayer) return;
+    const handler = (ev: Event) => {
+      const role = (ev as CustomEvent<{ role?: 'cop' | 'civilian' }>).detail?.role;
+      if (!physicsRef.current || !role) return;
+      if (role === 'cop') {
+        physicsRef.current.clockInPoliceDuty(true);
+      } else {
+        physicsRef.current.clockOutPoliceDuty();
+      }
+      setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+    };
+    window.addEventListener('metro-city-switch-role', handler);
+    return () => window.removeEventListener('metro-city-switch-role', handler);
+  }, [isCityMultiplayer]);
   const [currentWeatherState, setCurrentWeatherState] = useState<GaithersburgWeather | null>(null);
   const [showWeatherSelector, setShowWeatherSelector] = useState<boolean>(false);
   const [cityHudTab, setCityHudTab] = useState<
@@ -1073,7 +1138,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
       return { group: beaconGroup, halo: haloMesh };
     };
 
-    // Multiplayer Human Rivals Visualization with Dead-Reckoning smoothing
+    // Multiplayer Human Rivals Visualization (F1 Races)
     const humanRivalCars = new Map<string, {
       car: ReturnType<typeof buildF1Car>;
       targetPos: THREE.Vector3;
@@ -1132,7 +1197,244 @@ export const RaceView: React.FC<RaceViewProps> = ({
       return entry;
     };
 
-    if (isMultiplayer && multiplayerRoom) {
+    // Metro City Live Multiplayer Street Cars + Floating 3D Nametags + Cops & Robbers Sync
+    const metroPeerCars = new Map<string, {
+      peer: MetroPeerState;
+      car: BuiltCar;
+      streetCarId: string;
+      bodyColorHex: string;
+      trimId?: string;
+      targetPos: THREE.Vector3;
+      currentPos: THREE.Vector3;
+      heading: number;
+      targetHeading: number;
+      lastPacketTime: number;
+      labelSprite: THREE.Sprite;
+      labelCanvas: HTMLCanvasElement;
+      labelTexture: THREE.CanvasTexture;
+      labelKey: string;
+      updateLabel: (nextPeer: MetroPeerState) => void;
+    }>();
+
+    const drawMetroPeerLabel = (
+      canvas: HTMLCanvasElement,
+      tex: THREE.CanvasTexture,
+      nextPeer: MetroPeerState
+    ) => {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const localRoom = multiplayerService.getRoom();
+      const localIdNow = multiplayerService.getLocalPlayerId();
+      const localCrewIdNow = localRoom?.players.find((pl) => pl.id === localIdNow)?.crewId;
+      const isCrewmate = Boolean(localCrewIdNow && nextPeer.crewId && nextPeer.crewId === localCrewIdNow);
+      const isCop = nextPeer.role === 'cop' || nextPeer.isPoliceOnDuty;
+      const isRobbing = Boolean(nextPeer.isRobbingBank);
+      const isWanted = !isCop && (isRobbing || (nextPeer.carryingLoot || 0) > 0 || (nextPeer.wantedStars || 0) >= 3);
+
+      const badge = isCop
+        ? '⭐ MCPD'
+        : isCrewmate
+        ? isRobbing
+          ? '🤝 CREW · ROBBING'
+          : '🤝 CREW'
+        : isRobbing
+        ? '🚨 ROBBING'
+        : isWanted
+        ? `💰 ★${Math.max(1, nextPeer.wantedStars || 5)}`
+        : 'DRIVER';
+      const fillBg = isCop
+        ? 'rgba(15, 23, 42, 0.92)'
+        : isCrewmate
+        ? 'rgba(6, 78, 59, 0.92)'
+        : isRobbing
+        ? 'rgba(127, 29, 29, 0.94)'
+        : isWanted
+        ? 'rgba(120, 53, 15, 0.92)'
+        : 'rgba(9, 9, 11, 0.88)';
+      const borderHex = isCop
+        ? '#38bdf8'
+        : isCrewmate
+        ? '#34d399'
+        : isRobbing
+        ? '#ef4444'
+        : isWanted
+        ? '#fbbf24'
+        : '#34d399';
+      const textMain = `${badge} · ${nextPeer.name.slice(0, 14)}`;
+
+      ctx.fillStyle = fillBg;
+      ctx.strokeStyle = borderHex;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.roundRect(14, 22, canvas.width - 28, canvas.height - 44, 26);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '900 32px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(textMain, canvas.width / 2, canvas.height / 2 + 1);
+      tex.needsUpdate = true;
+    };
+
+    const spawnOrUpdateMetroPeer = (incoming: MetroPeerState) => {
+      const localIdNow = multiplayerService.getLocalPlayerId();
+      if (!incoming.playerId || incoming.playerId === localIdNow) return;
+
+      const existing = metroPeerCars.get(incoming.playerId);
+      const wantedCarId = incoming.streetCarId || 'civic_si';
+      const wantedColor = incoming.bodyColorHex || '#ef4444';
+      const wantedTrim = incoming.trimId;
+
+      if (existing) {
+        const visualChanged =
+          existing.streetCarId !== wantedCarId ||
+          existing.bodyColorHex !== wantedColor ||
+          existing.trimId !== wantedTrim;
+        if (visualChanged) {
+          const baseCarSpec = CITY_STREET_CARS.find((c) => c.id === wantedCarId) || CITY_STREET_CARS[0];
+          const spec = getEffectiveStreetCarSpec(baseCarSpec, wantedTrim);
+          const rebuilt = buildF1Car(playerTeam, playerDriver, graphicsQuality);
+          applyPlayerStreetCarVisual(rebuilt, spec, wantedColor, wantedTrim, null, { skipSpotlights: true });
+          rebuilt.root.add(existing.labelSprite);
+          rebuilt.root.position.copy(existing.currentPos);
+          rebuilt.root.rotation.y = existing.heading;
+          scene.remove(existing.car.root);
+          scene.add(rebuilt.root);
+          existing.car = rebuilt;
+          existing.streetCarId = wantedCarId;
+          existing.bodyColorHex = wantedColor;
+          existing.trimId = wantedTrim;
+        }
+
+        existing.peer = incoming;
+        existing.targetPos.set(incoming.x || 0, Math.max(0.28, incoming.y ?? 0.33), incoming.z || 0);
+        existing.targetHeading = incoming.heading || 0;
+        existing.lastPacketTime = performance.now();
+        existing.updateLabel(incoming);
+        return;
+      }
+
+      const baseCarSpec = CITY_STREET_CARS.find((c) => c.id === wantedCarId) || CITY_STREET_CARS[0];
+      const spec = getEffectiveStreetCarSpec(baseCarSpec, wantedTrim);
+      const peerCar = buildF1Car(playerTeam, playerDriver, graphicsQuality);
+      applyPlayerStreetCarVisual(peerCar, spec, wantedColor, wantedTrim, null, { skipSpotlights: true });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 128;
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      const labelSprite = new THREE.Sprite(spriteMat);
+      labelSprite.position.set(0, 2.35, 0);
+      labelSprite.scale.set(5.4, 1.35, 1);
+      peerCar.root.add(labelSprite);
+
+      const startPos = new THREE.Vector3(incoming.x || 0, Math.max(0.28, incoming.y ?? 0.33), incoming.z || 0);
+      peerCar.root.position.copy(startPos);
+      peerCar.root.rotation.y = incoming.heading || 0;
+      scene.add(peerCar.root);
+
+      const makeLabelKey = (p: MetroPeerState) => {
+        const localRoom = multiplayerService.getRoom();
+        const localIdNow = multiplayerService.getLocalPlayerId();
+        const localCrewIdNow = localRoom?.players.find((pl) => pl.id === localIdNow)?.crewId || '';
+        const isSameCrew = Boolean(localCrewIdNow && p.crewId && p.crewId === localCrewIdNow);
+        return `${p.name}|${p.role}|${p.isPoliceOnDuty}|${p.isRobbingBank}|${p.carryingLoot > 0}|${p.wantedStars}|${p.crewId || ''}|${isSameCrew}`;
+      };
+
+      const entry = {
+        peer: incoming,
+        car: peerCar,
+        streetCarId: wantedCarId,
+        bodyColorHex: wantedColor,
+        trimId: wantedTrim,
+        targetPos: startPos.clone(),
+        currentPos: startPos.clone(),
+        heading: incoming.heading || 0,
+        targetHeading: incoming.heading || 0,
+        lastPacketTime: performance.now(),
+        labelSprite,
+        labelCanvas: canvas,
+        labelTexture: tex,
+        labelKey: '',
+        updateLabel: (nextPeer: MetroPeerState) => {
+          const k = makeLabelKey(nextPeer);
+          if (k !== entry.labelKey) {
+            entry.labelKey = k;
+            drawMetroPeerLabel(canvas, tex, nextPeer);
+          }
+        },
+      };
+      entry.updateLabel(incoming);
+      metroPeerCars.set(incoming.playerId, entry);
+      setMetroPeersHudCount(metroPeerCars.size);
+    };
+
+    if (isCityMultiplayer && multiplayerRoom) {
+      const localId = multiplayerService.getLocalPlayerId();
+      physics.setMultiplayerAiPoliceDisabled(multiplayerRoom.aiPoliceEnabled === false);
+      syncCrewStateToPhysics(multiplayerRoom, physics);
+      physics.setMultiplayerCallbacks({
+        onRobberyStart: (info) => {
+          multiplayerService.notifyMetroRobberyStart(info);
+        },
+        onRobberyComplete: (lootAmount) => {
+          multiplayerService.notifyMetroRobberyComplete(lootAmount);
+        },
+        onRobberyAbort: () => {
+          multiplayerService.notifyMetroRobberyAbort();
+        },
+        onRobberyLaundered: (lootAmount, targetName) => {
+          multiplayerService.notifyMetroRobberyLaundered(lootAmount, targetName);
+        },
+        onArrestAttempt: (targetId) => {
+          multiplayerService.attemptMetroArrest(targetId);
+        },
+        onRoleChange: (role) => {
+          multiplayerService.setMetroRole(role);
+        },
+      });
+
+      const localMember = multiplayerRoom.players.find((p) => p.id === localId);
+      if (localMember?.role === 'cop' && !physics.cityPursuitStats.isPoliceOnDuty) {
+        physics.clockInPoliceDuty(true);
+      }
+
+      multiplayerRoom.players.forEach((p) => {
+        if (p.id !== localId) {
+          spawnOrUpdateMetroPeer({
+            playerId: p.id,
+            name: p.name,
+            x: typeof p.x === 'number' ? p.x : p.role === 'cop' ? 1295 : 0,
+            y: 0.33,
+            z: typeof p.z === 'number' ? p.z : p.role === 'cop' ? -224 : 0,
+            heading: p.heading || 0,
+            speedKmh: p.speedKmh || 0,
+            role: p.role === 'cop' ? 'cop' : p.role === 'robber' ? 'robber' : 'civilian',
+            isPoliceOnDuty: Boolean(p.isPoliceOnDuty || p.role === 'cop'),
+            sirenActive: Boolean(p.sirenActive),
+            wantedStars: p.wantedStars || 0,
+            streetCarId: p.streetCarId || 'civic_si',
+            trimId: p.trimId,
+            bodyColorHex: p.bodyColorHex || '#ef4444',
+            isRobbingBank: Boolean(p.isRobbingBank),
+            robberyTargetName: p.robberyTargetName,
+            robberyX: p.robberyX,
+            robberyZ: p.robberyZ,
+            robberyPotentialCash: p.robberyPotentialCash || 0,
+            carryingLoot: p.carryingLoot || 0,
+            isArrested: Boolean(p.isArrested),
+            jailRemainingSec: 0,
+            crewId: p.crewId,
+            crewName: p.crewName,
+          });
+        }
+      });
+    } else if (isMultiplayer && multiplayerRoom) {
       const localId = multiplayerService.getLocalPlayerId();
       multiplayerRoom.players.forEach((p) => {
         if (p.id !== localId) {
@@ -1141,41 +1443,149 @@ export const RaceView: React.FC<RaceViewProps> = ({
       });
     }
 
-    const unsubTelemetry = isMultiplayer
-      ? multiplayerService.onTelemetry((sync) => {
-          let rival = humanRivalCars.get(sync.playerId);
-          if (!rival) {
-            // Dynamically instantiate rival if telemetry arrives from late-joining peer
-            const peerPlayer = multiplayerRoom?.players.find((p) => p.id === sync.playerId);
-            rival = spawnRivalCar({
-              id: sync.playerId,
-              name: peerPlayer?.name || 'Rival Driver',
-              carNumber: peerPlayer?.carNumber || 99,
-              teamColor: peerPlayer?.teamColor || '#ff3b30',
-              accentColor: peerPlayer?.accentColor || '#ffffff',
-            });
-          }
+    const unsubMetroPeer = isCityMultiplayer
+      ? multiplayerService.onMetroPeerState((peer) => {
+          spawnOrUpdateMetroPeer(peer);
+        })
+      : () => {};
 
-          if (rival) {
-            const now = performance.now();
-            rival.speedKmh = sync.speedKmh || 0;
-            rival.lastPacketTime = now;
-
-            if (sync.x !== undefined && sync.z !== undefined) {
-              rival.targetPos.set(sync.x, (sync.y ?? 0) + 0.08, sync.z);
-              if (sync.heading !== undefined) {
-                rival.targetHeading = sync.heading;
-              }
-            } else {
-              const trackPt = track.getTrackPointAtProgress(sync.progress);
-              rival.targetPos.copy(trackPt.position).addScaledVector(trackPt.normal, sync.lateralOffset);
-              rival.targetPos.y = trackPt.position.y + 0.08;
-              const fwd = trackPt.tangent;
-              rival.targetHeading = Math.atan2(-fwd.x, -fwd.z);
-            }
+    const unsubMetroPeerLeft = isCityMultiplayer
+      ? multiplayerService.onMetroPeerLeft((playerId) => {
+          const existing = metroPeerCars.get(playerId);
+          if (existing) {
+            scene.remove(existing.car.root);
+            existing.labelTexture.dispose();
+            (existing.labelSprite.material as THREE.SpriteMaterial).dispose();
+            metroPeerCars.delete(playerId);
+            setMetroPeersHudCount(metroPeerCars.size);
           }
         })
       : () => {};
+
+    const unsubMetroRoom = isCityMultiplayer
+      ? multiplayerService.subscribeRoom((updated) => {
+          if (!updated || updated.mode !== 'metro_city') return;
+          setLiveMetroRoom(updated);
+          physics.setMultiplayerAiPoliceDisabled(updated.aiPoliceEnabled === false);
+          syncCrewStateToPhysics(updated, physics);
+          const activeIds = new Set(updated.players.map((p) => p.id));
+          metroPeerCars.forEach((val, id) => {
+            if (!activeIds.has(id)) {
+              scene.remove(val.car.root);
+              val.labelTexture.dispose();
+              (val.labelSprite.material as THREE.SpriteMaterial).dispose();
+              metroPeerCars.delete(id);
+            } else {
+              const latestPlayer = updated.players.find((pl) => pl.id === id);
+              if (latestPlayer) {
+                val.peer.crewId = latestPlayer.crewId;
+                val.peer.crewName = latestPlayer.crewName;
+                val.updateLabel(val.peer);
+              }
+            }
+          });
+          setMetroPeersHudCount(metroPeerCars.size);
+        })
+      : () => {};
+
+    const unsubMetroRobberyAlert = isCityMultiplayer
+      ? multiplayerService.onMetroRobberyAlert((alert) => {
+          const localId = multiplayerService.getLocalPlayerId();
+          if (alert.robberId === localId) return;
+          const roomNow = multiplayerService.getRoom();
+          const localCrewIdNow = roomNow?.players.find((p) => p.id === localId)?.crewId;
+          const isCrewHeist = Boolean(localCrewIdNow && alert.crewId && alert.crewId === localCrewIdNow);
+          soundEngine.playRadarWarningBeep();
+          setMetroRobberyAlerts((prev) => [
+            { ...alert, receivedAt: Date.now(), isCrewHeist },
+            ...prev.filter((a) => a.robberId !== alert.robberId && Date.now() - a.receivedAt < 40000),
+          ].slice(0, 3));
+          if (isCrewHeist) {
+            physics.applyCrewRobberyAlertAssist(alert);
+            setCityPursuitStats({ ...physics.cityPursuitStats });
+          } else {
+            physics.cityPursuitStats.activeAlertBanner = `🚨 911 BANK ROBBERY: ${alert.robberName.toUpperCase()} AT ${alert.targetName.toUpperCase()} ($${alert.potentialCash.toLocaleString()})!`;
+            physics.cityPursuitStats.activeAlertTimer = 6.5;
+          }
+        })
+      : () => {};
+
+    const unsubMetroHeistPayout = isCityMultiplayer
+      ? multiplayerService.onMetroHeistPayout((ev) => {
+          const localId = multiplayerService.getLocalPlayerId() || '';
+          physics.applyMultiplayerHeistPayout({
+            ...ev,
+            isLocalRecipient: ev.recipientIds.includes(localId),
+          });
+          setMetroRobberyAlerts((prev) => prev.filter((a) => a.robberId !== ev.earnerId));
+          setCityPursuitStats({ ...physics.cityPursuitStats });
+        })
+      : () => {};
+
+    const unsubMetroCrewInvite = isCityMultiplayer
+      ? multiplayerService.onMetroCrewInvite((inv) => {
+          soundEngine.playRadarWarningBeep();
+          setMetroCrewInvite(inv);
+        })
+      : () => {};
+
+    const unsubMetroArrest = isCityMultiplayer
+      ? multiplayerService.onMetroArrest((ev) => {
+          const localId = multiplayerService.getLocalPlayerId();
+          physics.applyMultiplayerArrestConfirmed({
+            ...ev,
+            isLocalTarget: ev.targetId === localId,
+            isLocalCop: ev.copId === localId,
+          });
+          setMetroRobberyAlerts((prev) => prev.filter((a) => a.robberId !== ev.targetId));
+          setCityPursuitStats({ ...physics.cityPursuitStats });
+        })
+      : () => {};
+
+    const unsubMetroArrestDenied = isCityMultiplayer
+      ? multiplayerService.onMetroArrestDenied((msg) => {
+          soundEngine.playCrash(0.2);
+          physics.cityPursuitStats.activeAlertBanner = `❌ ${msg}`;
+          physics.cityPursuitStats.activeAlertTimer = 3.8;
+          setCityPursuitStats({ ...physics.cityPursuitStats });
+        })
+      : () => {};
+
+    const unsubTelemetry =
+      isMultiplayer && !isCityMultiplayer
+        ? multiplayerService.onTelemetry((sync) => {
+            let rival = humanRivalCars.get(sync.playerId);
+            if (!rival) {
+              const peerPlayer = multiplayerRoom?.players.find((p) => p.id === sync.playerId);
+              rival = spawnRivalCar({
+                id: sync.playerId,
+                name: peerPlayer?.name || 'Rival Driver',
+                carNumber: peerPlayer?.carNumber || 99,
+                teamColor: peerPlayer?.teamColor || '#ff3b30',
+                accentColor: peerPlayer?.accentColor || '#ffffff',
+              });
+            }
+
+            if (rival) {
+              const now = performance.now();
+              rival.speedKmh = sync.speedKmh || 0;
+              rival.lastPacketTime = now;
+
+              if (sync.x !== undefined && sync.z !== undefined) {
+                rival.targetPos.set(sync.x, (sync.y ?? 0) + 0.08, sync.z);
+                if (sync.heading !== undefined) {
+                  rival.targetHeading = sync.heading;
+                }
+              } else {
+                const trackPt = track.getTrackPointAtProgress(sync.progress);
+                rival.targetPos.copy(trackPt.position).addScaledVector(trackPt.normal, sync.lateralOffset);
+                rival.targetPos.y = trackPt.position.y + 0.08;
+                const fwd = trackPt.tangent;
+                rival.targetHeading = Math.atan2(-fwd.x, -fwd.z);
+              }
+            }
+          })
+        : () => {};
 
     const currentCamPos = new THREE.Vector3();
     const currentLookAt = new THREE.Vector3();
@@ -1634,8 +2044,116 @@ export const RaceView: React.FC<RaceViewProps> = ({
       // Uncapped native delta time: supports 60Hz, 120Hz, 144Hz, 240Hz, 360Hz+ with zero artificial frame-rate cap
       const delta = Math.min(0.05, Math.max(0.0002, rawDelta));
 
-      // Update multiplayer rival positions with high-framerate dead-reckoning extrapolation
-      if (isMultiplayer) {
+      // Update multiplayer peer vehicles & transmit local player state
+      if (isCityMultiplayer) {
+        const snapshotPeers: Array<{
+          playerId: string;
+          name: string;
+          role: 'cop' | 'civilian' | 'robber';
+          streetCarId: string;
+          bodyColorHex: string;
+          x: number;
+          z: number;
+          heading: number;
+          speedKmh: number;
+          isPoliceOnDuty: boolean;
+          sirenActive: boolean;
+          isRobbingBank: boolean;
+          robberyTargetName?: string;
+          robberyX?: number;
+          robberyZ?: number;
+          robberyPotentialCash: number;
+          carryingLoot: number;
+          wantedStars: number;
+          isArrested: boolean;
+          crewId?: string;
+          crewName?: string;
+        }> = [];
+
+        metroPeerCars.forEach((mp) => {
+          const timeSincePacket = Math.max(0, (time - mp.lastPacketTime) / 1000);
+          const extrapolated = scratchExtrapolated.copy(mp.targetPos);
+          if (timeSincePacket > 0.005 && timeSincePacket < 0.65 && Math.abs(mp.peer.speedKmh) > 5) {
+            const fwdX = -Math.sin(mp.targetHeading);
+            const fwdZ = -Math.cos(mp.targetHeading);
+            const speedMs = mp.peer.speedKmh / 3.6;
+            extrapolated.x += fwdX * speedMs * timeSincePacket;
+            extrapolated.z += fwdZ * speedMs * timeSincePacket;
+          }
+          mp.currentPos.lerp(extrapolated, Math.min(1.0, delta * 18.0));
+          mp.car.root.position.copy(mp.currentPos);
+
+          let diffHeading = mp.targetHeading - mp.heading;
+          while (diffHeading > Math.PI) diffHeading -= Math.PI * 2;
+          while (diffHeading < -Math.PI) diffHeading += Math.PI * 2;
+          mp.heading += diffHeading * Math.min(1.0, delta * 15.0);
+          mp.car.root.rotation.y = mp.heading;
+
+          mp.car.setWheelSpin(mp.peer.speedKmh || 0, delta);
+          const isCopPeer = mp.peer.role === 'cop' || Boolean(mp.peer.isPoliceOnDuty);
+          updateVehicleLighting(
+            mp.car.root,
+            physics.raceTimer,
+            Math.abs(mp.peer.speedKmh || 0) < 3,
+            false,
+            false,
+            isCopPeer,
+            Boolean(mp.peer.sirenActive)
+          );
+          const camDist = camera.position.distanceTo(mp.currentPos);
+          mp.car.root.visible = camDist >= 3.6;
+          mp.labelSprite.visible = camDist >= 3.6 && camDist <= 280;
+
+          snapshotPeers.push({
+            playerId: mp.peer.playerId,
+            name: mp.peer.name,
+            role: mp.peer.role,
+            streetCarId: mp.streetCarId,
+            bodyColorHex: mp.bodyColorHex,
+            x: mp.currentPos.x,
+            z: mp.currentPos.z,
+            heading: mp.heading,
+            speedKmh: mp.peer.speedKmh || 0,
+            isPoliceOnDuty: Boolean(mp.peer.isPoliceOnDuty || mp.peer.role === 'cop'),
+            sirenActive: Boolean(mp.peer.sirenActive),
+            isRobbingBank: Boolean(mp.peer.isRobbingBank),
+            robberyTargetName: mp.peer.robberyTargetName,
+            robberyX: mp.peer.robberyX,
+            robberyZ: mp.peer.robberyZ,
+            robberyPotentialCash: mp.peer.robberyPotentialCash || 0,
+            carryingLoot: mp.peer.carryingLoot || 0,
+            wantedStars: mp.peer.wantedStars || 0,
+            isArrested: Boolean(mp.peer.isArrested),
+            crewId: mp.peer.crewId,
+            crewName: mp.peer.crewName,
+          });
+        });
+
+        physics.setMultiplayerPeersSnapshot(snapshotPeers);
+
+        if (time - lastTelemetrySendTime > 50) {
+          lastTelemetrySendTime = time;
+          const activeCarId = physics.cityPursuitStats.currentStreetCar.id;
+          const activeTrimId = physics.cityPursuitStats.activeTrimByCar[activeCarId];
+          const bodyColorHex =
+            physics.cityPursuitStats.customPaintByCar[activeCarId] ||
+            physics.cityPursuitStats.currentStreetCar.defaultColor;
+
+          multiplayerService.sendMetroPlayerState({
+            x: physics.playerPos.x,
+            y: physics.playerPos.y,
+            z: physics.playerPos.z,
+            heading: physics.playerHeading,
+            speedKmh: physics.playerSpeedKmh,
+            streetCarId: activeCarId,
+            trimId: activeTrimId,
+            bodyColorHex,
+            isPoliceOnDuty: physics.cityPursuitStats.isPoliceOnDuty,
+            sirenActive: physics.cityPursuitStats.policeSirenActive,
+            wantedStars: physics.cityPursuitStats.wantedStars,
+          });
+        }
+      } else if (isMultiplayer) {
         humanRivalCars.forEach((rival) => {
           const timeSincePacket = Math.max(0, (time - rival.lastPacketTime) / 1000);
           const extrapolated = scratchExtrapolated.copy(rival.targetPos);
@@ -2007,6 +2525,10 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
         for (let i = 0; i < physics.cityPoliceCars.length; i++) {
           const cop = physics.cityPoliceCars[i];
+          if (physics.multiplayerAiPoliceDisabled) {
+            if (cop.built.root.visible) cop.built.root.visible = false;
+            continue;
+          }
           const dSq = carPos.distanceToSquared(cop.pos);
           let show = false;
           if (dSq < 256) {
@@ -2693,6 +3215,19 @@ export const RaceView: React.FC<RaceViewProps> = ({
       window.removeEventListener('beforeunload', flushCityOnLeave);
       document.removeEventListener('visibilitychange', handleVisibilitySave);
       unsubTelemetry();
+      unsubMetroPeer();
+      unsubMetroPeerLeft();
+      unsubMetroRoom();
+      unsubMetroRobberyAlert();
+      unsubMetroHeistPayout();
+      unsubMetroCrewInvite();
+      unsubMetroArrest();
+      unsubMetroArrestDenied();
+      metroPeerCars.forEach((mp) => {
+        mp.labelTexture.dispose();
+        (mp.labelSprite.material as THREE.SpriteMaterial).dispose();
+      });
+      metroPeerCars.clear();
       cancelAnimationFrame(animFrameId);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
@@ -2763,8 +3298,8 @@ export const RaceView: React.FC<RaceViewProps> = ({
     isPausedRef.current = false;
     setIsPaused(false);
 
-    // Practice Mode or Qualifying Mode exits cleanly to the Paddock so the player can re-qualify anytime
-    if (isPracticeMode || isQualifyingMode) {
+    // Practice Mode, Qualifying Mode, or Metro City (Solo or Multiplayer) exits cleanly without F1 P20 forfeit
+    if (isPracticeMode || isQualifyingMode || isCityDrivingMode) {
       onExitToPaddock();
       return;
     }
@@ -2925,6 +3460,197 @@ export const RaceView: React.FC<RaceViewProps> = ({
                   METRO STREET
                 </span>
               </div>
+            </div>
+          )}
+
+          {/* METRO CITY MULTIPLAYER SERVER BAR, CREW STATUS, CUSTODY LOCKDOWN & 911 DISPATCH */}
+          {isCityMultiplayer && liveMetroRoom && (() => {
+            const localMpId = multiplayerService.getLocalPlayerId();
+            const localMpPlayer = liveMetroRoom.players.find((p) => p.id === localMpId);
+            const localCrewId = localMpPlayer?.crewId || null;
+            const localCrewMembers = localCrewId
+              ? liveMetroRoom.players.filter((p) => p.crewId === localCrewId)
+              : [];
+            const botScale = cityPursuitStats.multiplayerCrewBotScale || 1;
+            return (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2 pointer-events-auto max-w-[95vw]">
+                <div className="px-3 py-1.5 rounded-xl bg-zinc-950/90 border border-sky-500/40 backdrop-blur-md shadow-xl flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono">
+                  <span className="font-black text-sky-300 tabular-nums">
+                    #{liveMetroRoom.code}
+                  </span>
+                  <span className="text-zinc-300 font-bold truncate max-w-[150px] hidden sm:inline">
+                    {liveMetroRoom.serverName || 'Metro City Online'}
+                  </span>
+                  <span className="text-zinc-500 hidden sm:inline">·</span>
+                  <span className={liveMetroRoom.metroStyle === 'cops_and_robbers' ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'}>
+                    {liveMetroRoom.metroStyle === 'cops_and_robbers' ? 'Cops & Robbers' : 'Regular'}
+                  </span>
+                  <span className="text-zinc-500">·</span>
+                  <span className="text-zinc-200 tabular-nums font-bold">
+                    {Math.max(liveMetroRoom.players.length, metroPeersHudCount + 1)}/{liveMetroRoom.maxPlayers || 16} Online
+                  </span>
+                  {botScale > 1 && (
+                    <>
+                      <span className="text-zinc-500">·</span>
+                      <span className="text-amber-300 font-black tabular-nums">
+                        x{botScale} Bots
+                      </span>
+                    </>
+                  )}
+                  <span
+                    className={`px-2 py-0.5 rounded font-black text-[10px] ${
+                      cityPursuitStats.isPoliceOnDuty
+                        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
+                        : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                    }`}
+                  >
+                    {cityPursuitStats.isPoliceOnDuty ? '⭐ MCPD OFFICER' : '🚗 DRIVER / ROBBER'}
+                  </span>
+                  {!cityPursuitStats.isPoliceOnDuty && (
+                    localCrewId ? (
+                      <button
+                        type="button"
+                        onClick={() => multiplayerService.crewAction('leave')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-950/90 hover:bg-red-900/80 text-emerald-300 hover:text-white font-bold text-[10px] border border-emerald-400/40 cursor-pointer whitespace-nowrap shrink-0 tabular-nums transition-colors"
+                        title="Click to leave Heist Crew"
+                      >
+                        🤝 Crew ({localCrewMembers.length}) · Split · Leave
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => multiplayerService.crewAction('create')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600/85 hover:bg-emerald-500 text-white font-black text-[10px] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        🤝 + Team Up Crew
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!physicsRef.current) return;
+                      if (physicsRef.current.cityPursuitStats.isPoliceOnDuty) {
+                        physicsRef.current.clockOutPoliceDuty();
+                      } else {
+                        physicsRef.current.clockInPoliceDuty(true);
+                      }
+                      setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-[10px] border border-white/15 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {cityPursuitStats.isPoliceOnDuty ? 'Go Off-Duty' : 'Become Cop'}
+                  </button>
+                  {onOpenMetroMultiplayer && (
+                    <button
+                      type="button"
+                      onClick={onOpenMetroMultiplayer}
+                      className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black text-[10px] cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      🌐 Server &amp; Crew
+                    </button>
+                  )}
+                </div>
+
+                {metroCrewInvite && (
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-950/95 border border-emerald-400 shadow-2xl flex items-center justify-between gap-3 font-mono text-xs w-full max-w-lg">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-black text-emerald-300 uppercase">
+                        🤝 HEIST CREW INVITE · {metroCrewInvite.crewSize}/6 MEMBERS
+                      </div>
+                      <div className="text-white font-bold truncate">
+                        {metroCrewInvite.fromPlayerName} invited you to {metroCrewInvite.crewName} (Split payouts + More bots)
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          multiplayerService.acceptCrewInvite(metroCrewInvite.fromPlayerId, metroCrewInvite.crewId);
+                          setMetroCrewInvite(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-black text-[10px] uppercase cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMetroCrewInvite(null)}
+                        className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-[10px] uppercase cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {cityPursuitStats.multiplayerCustodyRemainingSec > 0 && (
+                  <div className="px-4 py-2 rounded-xl bg-red-950/95 border-2 border-red-500 shadow-[0_0_25px_rgba(239,68,68,0.55)] text-center font-mono">
+                    <span className="text-xs font-black text-white uppercase tracking-wider tabular-nums">
+                      🔒 HELD IN BALTIMORE HQ CUSTODY · RELEASING IN {cityPursuitStats.multiplayerCustodyRemainingSec}S
+                    </span>
+                  </div>
+                )}
+
+                {metroRobberyAlerts.map((alert) => {
+                  const alertDist = Math.round(
+                    Math.hypot(alert.x - (cityPursuitStats.minimapData?.playerX || 0), alert.z - (cityPursuitStats.minimapData?.playerZ || 0))
+                  );
+                  const isCrewHeist = Boolean(alert.isCrewHeist);
+                  return (
+                    <div
+                      key={`${alert.robberId}_${alert.receivedAt}`}
+                      className={`px-3.5 py-2 rounded-xl border-2 flex items-center justify-between gap-3 font-mono text-xs w-full max-w-lg ${
+                        isCrewHeist
+                          ? 'bg-emerald-950/95 border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.45)]'
+                          : 'bg-red-950/95 border-rose-500 shadow-[0_0_24px_rgba(244,63,94,0.55)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className={`text-[10px] font-black uppercase tabular-nums ${isCrewHeist ? 'text-emerald-300' : 'text-rose-300'}`}>
+                          {isCrewHeist
+                            ? `🤝 CREW HEIST IN PROGRESS · ${alertDist}m AWAY · ${alert.crewSize || 2}-WAY SPLIT`
+                            : `🚨 911 BANK ROBBERY IN PROGRESS · ${alertDist}m AWAY`}
+                        </div>
+                        <div className="text-white font-black truncate tabular-nums">
+                          {alert.robberName} @ {alert.targetName} (${alert.potentialCash.toLocaleString()})
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          physicsRef.current?.setCityGpsTarget(
+                            alert.x,
+                            alert.z,
+                            `${isCrewHeist ? '🤝' : '🚨'} ${alert.robberName} (${alert.targetName})`,
+                            isCrewHeist ? '#10b981' : '#ef4444'
+                          );
+                          if (physicsRef.current) setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-white font-black text-[10px] uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                          isCrewHeist
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-black'
+                            : 'bg-rose-500 hover:bg-rose-400'
+                        }`}
+                      >
+                        📍 {isCrewHeist ? 'Backup GPS' : 'Set GPS'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {!isCityMultiplayer && isCityDrivingMode && onOpenMetroMultiplayer && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 pointer-events-auto">
+              <button
+                type="button"
+                onClick={onOpenMetroMultiplayer}
+                className="px-3.5 py-1.5 rounded-xl bg-zinc-950/90 hover:bg-sky-600 border border-sky-500/45 text-sky-300 hover:text-white font-mono font-black text-[11px] backdrop-blur-md shadow-xl cursor-pointer whitespace-nowrap flex items-center gap-1.5 transition-colors"
+              >
+                <span>🌐 Online Servers (Host / Join)</span>
+              </button>
             </div>
           )}
 
@@ -4059,13 +4785,13 @@ export const RaceView: React.FC<RaceViewProps> = ({
           {cityPursuitStats.isPoliceOnDuty && cityPursuitStats.radarTarget && (
             <div className="absolute top-[74px] right-3.5 md:right-5 z-40 w-[320px] sm:w-[360px] bg-zinc-950/95 border-2 border-blue-500/60 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex flex-col gap-2 font-mono text-left pointer-events-auto">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping" />
-                  <span className="text-[10px] font-black text-blue-300 uppercase tracking-wider">
-                    🎯 MCPD RADAR: {cityPursuitStats.radarTarget.modelName}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping shrink-0" />
+                  <span className="text-[10px] font-black text-blue-300 uppercase tracking-wider truncate">
+                    {cityPursuitStats.radarTarget.isHumanPlayer ? '🚨 ONLINE SUSPECT' : '🎯 MCPD RADAR'}: {cityPursuitStats.radarTarget.modelName}
                   </span>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 shrink-0">
                   <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-white/20 text-white font-black text-[9px]">
                     {cityPursuitStats.radarTarget.licensePlate} ({cityPursuitStats.radarTarget.colorName})
                   </span>
@@ -5406,6 +6132,44 @@ export const RaceView: React.FC<RaceViewProps> = ({
                             stroke="#ffffff"
                             strokeWidth={8 * copScale}
                           />
+                        </g>
+                      );
+                    })}
+
+                    {/* Online Multiplayer Peer Vehicles */}
+                    {mm.multiplayerPeers?.map((mp) => {
+                      const deg = (-mp.heading * 180) / Math.PI;
+                      const mpScale = Math.max(0.28, zs);
+                      const isCopPeer = mp.isCop;
+                      const isThreatPeer = mp.isRobbing || mp.hasLoot || mp.wantedStars >= 3;
+                      const localCrewIdMm = liveMetroRoom?.players.find(
+                        (pl) => pl.id === multiplayerService.getLocalPlayerId()
+                      )?.crewId;
+                      const isCrewPeer = Boolean(localCrewIdMm && mp.crewId && mp.crewId === localCrewIdMm);
+                      return (
+                        <g key={`mm_mp_${mp.playerId}`} transform={`translate(${mp.x}, ${mp.z}) rotate(${deg}) scale(${mpScale})`}>
+                          {mp.isRobbing && (
+                            <circle
+                              cx={0}
+                              cy={0}
+                              r={58}
+                              fill={isCrewPeer ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.28)'}
+                              stroke={isCrewPeer ? '#10b981' : '#ef4444'}
+                              strokeWidth={5}
+                            />
+                          )}
+                          {isCopPeer ? (
+                            <circle cx={0} cy={0} r={34} fill="#38bdf8" stroke="#ffffff" strokeWidth={8} />
+                          ) : isCrewPeer ? (
+                            <>
+                              <circle cx={0} cy={0} r={38} fill="rgba(16,185,129,0.25)" stroke="#facc15" strokeWidth={5} />
+                              <polygon points="0,-36 30,24 0,10 -30,24" fill="#10b981" stroke="#ffffff" strokeWidth={6} />
+                            </>
+                          ) : isThreatPeer ? (
+                            <polygon points="0,-42 36,0 0,42 -36,0" fill="#ef4444" stroke="#facc15" strokeWidth={8} />
+                          ) : (
+                            <circle cx={0} cy={0} r={30} fill="#10b981" stroke="#ffffff" strokeWidth={7} />
+                          )}
                         </g>
                       );
                     })}
@@ -7814,7 +8578,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
         {/* Exit / Quit Race Button */}
         <button
           onClick={() => {
-            if (isPracticeMode) {
+            if (isPracticeMode || isCityDrivingMode) {
               onExitToPaddock();
             } else {
               togglePause(true);
@@ -7822,14 +8586,16 @@ export const RaceView: React.FC<RaceViewProps> = ({
           }}
           className="px-3 py-1.5 bg-zinc-950/85 hover:bg-red-600 text-zinc-200 hover:text-white text-xs font-semibold rounded-lg border border-white/10 hover:border-red-500 backdrop-blur-md transition-colors cursor-pointer shadow-xl whitespace-nowrap"
           title={
-            isPracticeMode
+            isCityDrivingMode
+              ? 'Save & Exit Metro City'
+              : isPracticeMode
               ? 'Exit Practice to Paddock'
               : isQualifyingMode
               ? 'Pause or Quit Qualifying (You can re-qualify anytime!)'
               : 'Open Pause / Quit Menu (Warning: Quitting mid-race counts as a P20 Loss!)'
           }
         >
-          {isPracticeMode ? 'Exit Practice' : isQualifyingMode ? 'Quit / Re-Qualify' : 'Quit Race'}
+          {isCityDrivingMode ? 'Exit Metro City' : isPracticeMode ? 'Exit Practice' : isQualifyingMode ? 'Quit / Re-Qualify' : 'Quit Race'}
         </button>
       </div>
 
@@ -7843,7 +8609,11 @@ export const RaceView: React.FC<RaceViewProps> = ({
               </span>
               <h2 className="text-2xl font-black text-white mt-2">{circuit.name}</h2>
               <p className="text-xs text-zinc-400 font-mono mt-0.5">
-                {isPracticeMode
+                {isCityMultiplayer
+                  ? `Metro City Online (#${liveMetroRoom?.code || ''})`
+                  : isCityDrivingMode
+                  ? 'Metro City Free Roam'
+                  : isPracticeMode
                   ? 'Free Practice Session'
                   : isQualifyingMode
                   ? '1-Lap Qualifying Shootout'
@@ -7858,7 +8628,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
                 </strong>
                 If you quit mid-Qualifying lap, there is no penalty—you can restart your flying lap right now or return to the Paddock and re-qualify whenever you are ready!
               </div>
-            ) : !isPracticeMode ? (
+            ) : !isPracticeMode && !isCityDrivingMode ? (
               <div className="p-3.5 rounded-2xl bg-red-950/70 border border-red-500/60 text-left text-xs text-red-200 leading-relaxed">
                 <strong className="text-red-400 uppercase font-mono text-[10px] block mb-0.5">
                   ⚠️ MID-RACE QUIT RULE (FORFEIT = LOSS):
@@ -7944,16 +8714,44 @@ export const RaceView: React.FC<RaceViewProps> = ({
                 </button>
               )}
 
+              {isCityDrivingMode && onOpenMetroMultiplayer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    togglePause(false);
+                    onOpenMetroMultiplayer();
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white font-black text-xs uppercase tracking-wider border border-sky-400/40 transition-colors cursor-pointer"
+                >
+                  🌐 Online Multiplayer Servers &amp; Chat
+                </button>
+              )}
+
+              {onOpenHeistArena && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    togglePause(false);
+                    onOpenHeistArena();
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-amber-500/90 hover:bg-amber-400 text-black font-black text-xs uppercase tracking-wider border border-amber-400/50 transition-colors cursor-pointer"
+                >
+                  ⚔️ Combat Arena (1v1 / FFA)
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleQuitMidRace}
                 className={`w-full py-3 px-4 rounded-xl font-black text-xs uppercase tracking-wider border shadow-lg transition-all cursor-pointer mt-1 ${
-                  isPracticeMode || isQualifyingMode
+                  isPracticeMode || isQualifyingMode || isCityDrivingMode
                     ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-white/20 shadow-black/40'
                     : 'bg-red-600/90 hover:bg-red-500 text-white border-red-400 shadow-red-950/50'
                 }`}
               >
-                {isPracticeMode
+                {isCityDrivingMode
+                  ? '↩ Exit Metro City to Hub'
+                  : isPracticeMode
                   ? 'Exit Practice to Paddock'
                   : isQualifyingMode
                   ? '↩ Exit Qualifying to Paddock (Re-Qualify Anytime)'

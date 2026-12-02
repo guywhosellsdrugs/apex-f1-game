@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { MarylandGoogleMapModal } from './MarylandGoogleMapModal';
 import { MetroCitySlotsModal } from './MetroCitySlotsModal';
+import { RobberArenaHub } from './RobberArenaHub';
+import type { ArenaNpcConfig, BankMinigameTargetInfo } from './BankHeistMinigame';
 import {
   CircuitInfo,
   SeasonState,
@@ -83,6 +85,8 @@ import {
   Moon,
   Bug,
   FolderKanban,
+  Globe,
+  Swords,
 } from 'lucide-react';
 import { soundEngine } from '../services/soundEngine';
 import { TrackLayoutPreview } from './TrackLayoutPreview';
@@ -175,6 +179,9 @@ interface SeasonHubProps {
   onQuitCareer?: () => void;
   onSellCustomTeam?: (saleValue?: number) => void;
   onOpenMultiplayer?: () => void;
+  onOpenMetroMultiplayer?: () => void;
+  onOpenHeistArena?: () => void;
+  onLaunchNpcArena?: (target: BankMinigameTargetInfo, config: ArenaNpcConfig) => void;
   onOpenControls?: () => void;
   onOpenCloud?: () => void;
   onOpenTutorial?: () => void;
@@ -217,6 +224,9 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
   onQuitCareer,
   onSellCustomTeam,
   onOpenMultiplayer,
+  onOpenMetroMultiplayer,
+  onOpenHeistArena,
+  onLaunchNpcArena,
   onOpenControls,
   onOpenCloud,
   onOpenTutorial,
@@ -234,7 +244,7 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
   activeCareerSlotName = 'Career #1',
   onAttemptUnsignedWalkOn,
 }) => {
-  const [activeTab, setActiveTab] = useState<'weekend' | 'metrocity' | 'newsfeed' | 'analytics' | 'offseason' | 'contracts' | 'myteam' | 'standings' | 'calendar' | 'records' | 'devnotes' | 'patchnotes' | 'bugreports'>('weekend');
+  const [activeTab, setActiveTab] = useState<'weekend' | 'metrocity' | 'robber_arena' | 'newsfeed' | 'analytics' | 'offseason' | 'contracts' | 'myteam' | 'standings' | 'calendar' | 'records' | 'devnotes' | 'patchnotes' | 'bugreports'>('weekend');
   const [citySave, setCitySave] = useState<MetroCitySaveState>(() => loadMetroCitySave());
   const [citySlots, setCitySlots] = useState<MetroCitySaveSlot[]>(() => loadMetroCitySlots());
   const [activeCitySlotId, setActiveCitySlotIdState] = useState<string>(() => getActiveMetroCitySlotId());
@@ -2432,6 +2442,19 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
               <span className="text-sm">📰</span>
               <span>PADDOCK & SYSTEM</span>
             </button>
+
+            {/* Pillar 5: Dedicated Robber Arena Mode Tab */}
+            <button
+              onClick={() => setActiveTab('robber_arena')}
+              className={`px-3 py-1.5 text-xs font-black rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'robber_arena'
+                  ? 'bg-amber-400 text-black shadow-md shadow-amber-500/25'
+                  : 'text-amber-300 hover:text-white hover:bg-zinc-800/60'
+              }`}
+            >
+              <Swords className="w-3.5 h-3.5" />
+              <span>COMBAT ARENA</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -2740,6 +2763,28 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                 <span>Feedback & Ideas</span>
               </button>
             </>
+          )}
+
+          {activeTab === 'robber_arena' && (
+            <div className="flex items-center justify-between w-full gap-3">
+              <div className="flex items-center gap-2 text-xs text-zinc-300 whitespace-nowrap">
+                <Swords className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="font-bold text-white">Combat Arena</span>
+                <span className="text-zinc-500">·</span>
+                <span className="text-zinc-400">
+                  1v1 Duel (Online) &amp; Big-Map Free-For-All · Earn Rank RP from Rookie
+                </span>
+              </div>
+              {onOpenHeistArena && (
+                <button
+                  type="button"
+                  onClick={onOpenHeistArena}
+                  className="px-3 py-1 text-xs font-bold rounded-md bg-zinc-800 hover:bg-zinc-700 text-sky-300 border border-white/15 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Open Online Lobbies
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -3510,6 +3555,16 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                   >
                     <Users className="w-3.5 h-3.5" />
                     <span>Join / Host Multiplayer</span>
+                  </button>
+                )}
+
+                {onOpenHeistArena && (
+                  <button
+                    onClick={onOpenHeistArena}
+                    className="mt-1 py-2 px-3 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shadow-amber-950/40 transition-all cursor-pointer"
+                  >
+                    <Swords className="w-3.5 h-3.5" />
+                    <span>Combat Arena (1v1 / FFA)</span>
                   </button>
                 )}
               </div>
@@ -7620,6 +7675,19 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
           />
         )}
 
+        {/* TAB 9B: STANDALONE ROBBER ARENA GAME MODE (1v1 & FREE-FOR-ALL · ONLINE OR VS NPCS) */}
+        {activeTab === 'robber_arena' && (
+          <RobberArenaHub
+            defaultPlayerName={season.career.driverName || 'Striker'}
+            onLaunchNpcArena={(target, config) => {
+              onLaunchNpcArena?.(target, config);
+            }}
+            onOpenOnlineArenaModal={() => {
+              onOpenHeistArena?.();
+            }}
+          />
+        )}
+
         {/* TAB 10: STANDALONE METRO CITY STREET UNDERGROUND GAME */}
         {activeTab === 'metrocity' && (() => {
           const baseActiveCar =
@@ -7683,14 +7751,38 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleLaunchMetroCityWithMission(null)}
-                      className="py-3.5 px-6 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-400 hover:from-emerald-400 hover:to-sky-300 text-black font-black text-sm uppercase tracking-wider shadow-xl shadow-emerald-500/25 cursor-pointer transition-all flex items-center justify-center gap-2"
-                    >
-                      <Play className="w-4 h-4 fill-black" />
-                      <span>DRIVE OUT INTO METRO CITY ({activeCar.name})</span>
-                    </button>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleLaunchMetroCityWithMission(null)}
+                        className="flex-1 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-400 hover:from-emerald-400 hover:to-sky-300 text-black font-black text-sm uppercase tracking-wider shadow-xl shadow-emerald-500/25 cursor-pointer transition-all flex items-center justify-center gap-2 whitespace-nowrap"
+                      >
+                        <Play className="w-4 h-4 fill-black" />
+                        <span>Drive Solo ({activeCar.name})</span>
+                      </button>
+
+                      {onOpenMetroMultiplayer && (
+                        <button
+                          type="button"
+                          onClick={onOpenMetroMultiplayer}
+                          className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-blue-600 via-sky-500 to-cyan-400 hover:from-blue-500 hover:to-cyan-300 text-white font-black text-sm uppercase tracking-wider shadow-xl shadow-sky-500/25 cursor-pointer transition-all flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                        >
+                          <Globe className="w-4 h-4" />
+                          <span>Online Multiplayer (Host / Join)</span>
+                        </button>
+                      )}
+
+                      {onOpenHeistArena && (
+                        <button
+                          type="button"
+                          onClick={onOpenHeistArena}
+                          className="py-3.5 px-5 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 text-black font-black text-sm uppercase tracking-wider shadow-xl shadow-amber-500/25 cursor-pointer transition-all flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                        >
+                          <Swords className="w-4 h-4" />
+                          <span>Combat Arena (1v1 / FFA)</span>
+                        </button>
+                      )}
+                    </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <button

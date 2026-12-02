@@ -9354,7 +9354,8 @@ export function applyPlayerStreetCarVisual(
   spec: StreetCarSpec,
   customColorHex?: string,
   activeTrimId?: string,
-  modConfig?: CarModConfig | null
+  modConfig?: CarModConfig | null,
+  options?: { skipSpotlights?: boolean }
 ): void {
   const existingOverlay = playerCar.root.getObjectByName('city_street_car_overlay');
   if (existingOverlay) {
@@ -9780,13 +9781,16 @@ export function applyPlayerStreetCarVisual(
   chassisTarget.add(trunkDecal);
 
   // Functional 3D Player Headlights (SpotLight + front bounce fill + volumetric beam cones)
-  const playerHeadlightRig = attachPlayerHeadlightRig(
-    chassisTarget,
-    baseChassisY + lowerH * 0.64,
-    frontZ,
-    carWidth * 0.34,
-    headMat
-  );
+  // Remote multiplayer peer cars skip creating extra WebGL SpotLights to preserve FPS
+  const playerHeadlightRig = options?.skipSpotlights
+    ? undefined
+    : attachPlayerHeadlightRig(
+        chassisTarget,
+        baseChassisY + lowerH * 0.64,
+        frontZ,
+        carWidth * 0.34,
+        headMat
+      );
 
   // Store lighting materials, push bumper, headlights & decals for dynamic updateVehicleLighting loop
   const policeVisualPayload = {

@@ -16,6 +16,7 @@ import {
 } from './types/racing';
 import {
   CIRCUITS,
+  CITY_DRIVING_METRO_CIRCUIT,
   TEAMS,
   DRIVERS,
   FIA_POINTS,
@@ -27,6 +28,13 @@ import {
 import { SeasonHub } from './components/SeasonHub';
 import { RaceView } from './components/RaceView';
 import { MultiplayerModal } from './components/MultiplayerModal';
+import { MetroCityMultiplayerModal } from './components/MetroCityMultiplayerModal';
+import { HeistArenaMultiplayerModal } from './components/HeistArenaMultiplayerModal';
+import {
+  ArenaNpcConfig,
+  BankHeistMinigame,
+  BankMinigameTargetInfo,
+} from './components/BankHeistMinigame';
 import { ButtonMappingModal } from './components/ButtonMappingModal';
 import { FirebaseCloudModal } from './components/FirebaseCloudModal';
 import { CareerSlotsModal, CareerSaveSlot } from './components/CareerSlotsModal';
@@ -265,6 +273,13 @@ export default function App() {
 
   // Multiplayer, Custom Controls, & Tutorial state
   const [showMultiplayerModal, setShowMultiplayerModal] = useState(false);
+  const [showMetroMultiplayerModal, setShowMetroMultiplayerModal] = useState(false);
+  const [showHeistArenaModal, setShowHeistArenaModal] = useState(false);
+  const [activeHeistArenaRoom, setActiveHeistArenaRoom] = useState<RoomPublicState | null>(null);
+  const [activeNpcArena, setActiveNpcArena] = useState<{
+    target: BankMinigameTargetInfo;
+    config: ArenaNpcConfig;
+  } | null>(null);
   const [showButtonMappingModal, setShowButtonMappingModal] = useState(false);
   const [showCloudModal, setShowCloudModal] = useState(false);
   const [showMetroCitySlotsModal, setShowMetroCitySlotsModal] = useState(false);
@@ -586,7 +601,10 @@ export default function App() {
   };
 
   const handleLaunchMultiplayerRace = (room: RoomPublicState) => {
-    const selectedCircuit = CIRCUITS.find((c) => c.id === room.circuitId) || CIRCUITS[0];
+    const selectedCircuit =
+      room.circuitId === 'city_driving_metro'
+        ? CITY_DRIVING_METRO_CIRCUIT
+        : (CIRCUITS.find((c) => c.id === room.circuitId) || CIRCUITS[0]);
     setPracticeCircuit(selectedCircuit);
     setRaceLaps(room.laps);
     setIsPracticeMode(false);
@@ -596,6 +614,86 @@ export default function App() {
     setShowMultiplayerModal(false);
     setInRace(true);
   };
+
+  const handleEnterMetroServer = (room: RoomPublicState) => {
+    setPracticeCircuit(CITY_DRIVING_METRO_CIRCUIT);
+    setRaceLaps(99);
+    setIsPracticeMode(false);
+    setIsQualifyingMode(false);
+    setActiveTutorialDrill(null);
+    setIsMultiplayerRace(true);
+    setMultiplayerRoom(room);
+    setShowMetroMultiplayerModal(false);
+    setInRace(true);
+  };
+
+  const handleLeaveMetroServer = () => {
+    setIsMultiplayerRace(false);
+    setMultiplayerRoom(null);
+    setShowMetroMultiplayerModal(false);
+    if (inRace) {
+      setIsPracticeMode(true);
+      setPracticeCircuit(CITY_DRIVING_METRO_CIRCUIT);
+      setPracticeBotCount(0);
+    }
+  };
+
+  useEffect(() => {
+    if (!isMultiplayerRace || multiplayerRoom?.mode !== 'metro_city') return;
+    const unsub = multiplayerService.subscribeRoom((updated) => {
+      if (updated && updated.mode === 'metro_city') {
+        setMultiplayerRoom(updated);
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [isMultiplayerRace, multiplayerRoom?.mode]);
+
+  const handleEnterHeistArenaMatch = (room: RoomPublicState) => {
+    if (inRace) {
+      window.dispatchEvent(new Event('metro-city-flush-cloud'));
+      setInRace(false);
+      setIsPracticeMode(false);
+      setIsQualifyingMode(false);
+      setPracticeCircuit(null);
+      setActiveTutorialDrill(null);
+      setIsMultiplayerRace(false);
+      setMultiplayerRoom(null);
+    }
+    setActiveHeistArenaRoom(room);
+    setShowHeistArenaModal(false);
+  };
+
+  const handleLeaveHeistArena = () => {
+    multiplayerService.leaveRoom();
+    setActiveHeistArenaRoom(null);
+    setShowHeistArenaModal(false);
+  };
+
+  useEffect(() => {
+    const unsubRoom = multiplayerService.subscribeRoom((updated) => {
+      if (updated && updated.mode === 'heist_arena') {
+        if (updated.heistArena?.matchState === 'playing' || updated.heistArena?.matchState === 'finished') {
+          setActiveHeistArenaRoom(updated);
+        } else if (updated.heistArena?.matchState === 'lobby') {
+          setActiveHeistArenaRoom((prev) => (prev ? null : prev));
+        }
+      } else if (!updated) {
+        setActiveHeistArenaRoom(null);
+      }
+    });
+    const unsubStart = multiplayerService.onHeistMatchStarted((startedRoom) => {
+      if (startedRoom.mode === 'heist_arena') {
+        setActiveHeistArenaRoom(startedRoom);
+        setShowHeistArenaModal(false);
+      }
+    });
+    return () => {
+      unsubRoom();
+      unsubStart();
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -2885,11 +2983,44 @@ export default function App() {
           </button>
         </div>
       )}
-      {inRace ? (
+      {activeHeistArenaRoom?.heistArena &&
+      (activeHeistArenaRoom.heistArena.matchState === 'playing' ||
+        activeHeistArenaRoom.heistArena.matchState === 'finished') ? (() => {
+        const arena = activeHeistArenaRoom.heistArena!;
+        return (
+          <BankHeistMinigame
+              target={{
+                id: arena.targetId,
+                name: arena.targetName,
+                category: arena.targetCategory,
+                buildingStories: arena.targetId === 'arena_metro_terminal' ? 2 : arena.targetCategory === 'ARENA' ? 1 : 3,
+                payoutCash: arena.payoutCash,
+                streetLocation: arena.streetLocation,
+                icon: arena.icon,
+                mode: 'arena',
+              }}
+            multiplayerArenaRoom={activeHeistArenaRoom}
+            onLeaveArenaRoom={handleLeaveHeistArena}
+            onSuccess={() => {}}
+            onCaptured={() => {}}
+            onAbort={handleLeaveHeistArena}
+          />
+        );
+      })() : activeNpcArena ? (
+        <BankHeistMinigame
+          target={activeNpcArena.target}
+          arenaNpcConfig={activeNpcArena.config}
+          onSuccess={() => setActiveNpcArena(null)}
+          onCaptured={() => setActiveNpcArena(null)}
+          onAbort={() => setActiveNpcArena(null)}
+        />
+      ) : inRace ? (
         <RaceView
           circuit={
             isMultiplayerRace && multiplayerRoom
-              ? (CIRCUITS.find((c) => c.id === multiplayerRoom.circuitId) || CIRCUITS[0])
+              ? (multiplayerRoom.circuitId === 'city_driving_metro'
+                  ? CITY_DRIVING_METRO_CIRCUIT
+                  : (CIRCUITS.find((c) => c.id === multiplayerRoom.circuitId) || CIRCUITS[0]))
               : (isPracticeMode && practiceCircuit ? practiceCircuit : currentCircuit)
           }
           laps={raceLaps}
@@ -2897,6 +3028,9 @@ export default function App() {
           onRaceComplete={handleRaceComplete}
           onExitToPaddock={() => {
             window.dispatchEvent(new Event('metro-city-flush-cloud'));
+            if (multiplayerRoom?.mode === 'metro_city') {
+              multiplayerService.leaveRoom();
+            }
             const wasTutorialDrill = Boolean(activeTutorialDrill);
             setInRace(false);
             setIsPracticeMode(false);
@@ -2915,6 +3049,8 @@ export default function App() {
           isMultiplayer={isMultiplayerRace}
           multiplayerRoom={multiplayerRoom}
           onOpenControls={() => setShowButtonMappingModal(true)}
+          onOpenMetroMultiplayer={() => setShowMetroMultiplayerModal(true)}
+          onOpenHeistArena={() => setShowHeistArenaModal(true)}
           isQualifyingMode={isQualifyingMode}
           qualifyingGhostDelay3s={qualifyingGhostDelay3s}
           startingGridSlot={qualifyingGridSlot || undefined}
@@ -2943,6 +3079,9 @@ export default function App() {
           onQuitCareer={handleQuitCareer}
           onSellCustomTeam={handleSellCustomTeam}
           onOpenMultiplayer={() => setShowMultiplayerModal(true)}
+          onOpenMetroMultiplayer={() => setShowMetroMultiplayerModal(true)}
+          onOpenHeistArena={() => setShowHeistArenaModal(true)}
+          onLaunchNpcArena={(target, config) => setActiveNpcArena({ target, config })}
           onOpenControls={() => setShowButtonMappingModal(true)}
           onOpenCloud={() => setShowCloudModal(true)}
           onOpenTutorial={() => setShowTutorial(true)}
@@ -3448,6 +3587,28 @@ export default function App() {
         onClose={() => setShowMultiplayerModal(false)}
         onLaunchRace={handleLaunchMultiplayerRace}
         season={season}
+      />
+
+      {/* Metro City Online Multiplayer Servers Modal (Cops vs. Bank Robbers) */}
+      <MetroCityMultiplayerModal
+        isOpen={showMetroMultiplayerModal}
+        onClose={() => setShowMetroMultiplayerModal(false)}
+        onEnterMetroServer={handleEnterMetroServer}
+        onLeaveMetroServer={handleLeaveMetroServer}
+        defaultDriverName={season.career.driverName || 'Street Driver'}
+        isCurrentlyInCity={Boolean(inRace && (practiceCircuit?.id === 'city_driving_metro' || multiplayerRoom?.circuitId === 'city_driving_metro'))}
+        onSwitchInCityRole={(role) => {
+          window.dispatchEvent(new CustomEvent('metro-city-switch-role', { detail: { role } }));
+        }}
+      />
+
+      {/* Robber Arena PvP Multiplayer Modal (1v1 & Solos FFA) */}
+      <HeistArenaMultiplayerModal
+        isOpen={showHeistArenaModal}
+        onClose={() => setShowHeistArenaModal(false)}
+        onEnterArenaMatch={handleEnterHeistArenaMatch}
+        onLeaveArena={handleLeaveHeistArena}
+        defaultPlayerName={season.career.driverName || 'Master Thief'}
       />
 
       {/* Button & Gamepad Controls Re-mapping Modal */}

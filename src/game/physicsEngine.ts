@@ -491,6 +491,43 @@ export class PhysicsEngine {
   private houseAlarmTriggeredIds: Set<string> = new Set();
   private recentRobberyHeatTimer: number = 0;
   private houseLootSalt: number = Math.floor(Math.random() * 100000);
+  public multiplayerAiPoliceDisabled: boolean = false;
+  public multiplayerCustodyTimer: number = 0;
+  private multiplayerCrewId: string | null = null;
+  private multiplayerCrewName: string | null = null;
+  private multiplayerCrewMemberCount: number = 1;
+  private multiplayerBotScaleLevel: number = 1;
+  private multiplayerPeersList: Array<{
+    playerId: string;
+    name: string;
+    role: 'cop' | 'civilian' | 'robber';
+    streetCarId: string;
+    bodyColorHex: string;
+    x: number;
+    z: number;
+    heading: number;
+    speedKmh: number;
+    isPoliceOnDuty: boolean;
+    sirenActive: boolean;
+    isRobbingBank: boolean;
+    robberyTargetName?: string;
+    robberyX?: number;
+    robberyZ?: number;
+    robberyPotentialCash: number;
+    carryingLoot: number;
+    wantedStars: number;
+    isArrested: boolean;
+    crewId?: string;
+    crewName?: string;
+  }> = [];
+  private multiplayerCallbacks: {
+    onRobberyStart?: (info: { targetId: string; targetName: string; category: string; x: number; z: number; potentialCash: number }) => void;
+    onRobberyComplete?: (lootAmount: number) => void;
+    onRobberyAbort?: () => void;
+    onRobberyLaundered?: (lootAmount: number, targetName: string) => void;
+    onRoleChange?: (role: 'cop' | 'civilian') => void;
+    onArrestAttempt?: (targetPlayerId: string) => void;
+  } = {};
   public cityPursuitStats: {
     wantedStars: number;
     pursuitState: 'CLEAR' | 'PURSUIT' | 'COOLDOWN' | 'BUSTED';
@@ -569,6 +606,18 @@ export class PhysicsEngine {
       civs: { x: number; z: number }[];
       roadblocks?: { x: number; z: number; heading: number }[];
       activeHome: { x: number; z: number; name: string };
+      multiplayerPeers?: {
+        playerId: string;
+        name: string;
+        x: number;
+        z: number;
+        heading: number;
+        isCop: boolean;
+        isRobbing: boolean;
+        hasLoot: boolean;
+        wantedStars: number;
+        crewId?: string;
+      }[];
     };
     nearbyHeistPrompt: {
       targetId: string;
@@ -660,13 +709,18 @@ export class PhysicsEngine {
     authorizedChaseSuspectId: string | null;
     radarTarget: {
       civId: string;
+      playerId?: string;
+      isHumanPlayer?: boolean;
+      isRobbingBank?: boolean;
+      robberyTargetName?: string;
+      carryingLoot?: number;
       modelName: string;
       licensePlate: string;
       colorName: string;
       clockedSpeedMph: number;
       speedLimitMph: number;
       distMeters: number;
-      status: 'CLEAN' | 'SPEEDING' | 'RED_LIGHT_RUNNER' | 'WARRANT_ACTIVE' | 'BANK_ROBBER' | 'HIT_AND_RUN';
+      status: 'CLEAN' | 'SPEEDING' | 'RED_LIGHT_RUNNER' | 'WARRANT_ACTIVE' | 'BANK_ROBBER' | 'ROBBING_BANK' | 'HIT_AND_RUN';
       probableCauseValid: boolean;
       probableCauseReason: string;
       isStopped: boolean;
@@ -820,6 +874,9 @@ export class PhysicsEngine {
     nextCustomerCooldownSec: number;
     mechanicJobsCompleted: number;
     isPlayerParked: boolean;
+    multiplayerCustodyRemainingSec: number;
+    multiplayerCrewBotScale: number;
+    multiplayerTotalBotsCount: number;
   } = {
     wantedStars: 0,
     pursuitState: 'CLEAR',
@@ -931,6 +988,9 @@ export class PhysicsEngine {
     nextCustomerCooldownSec: 0,
     mechanicJobsCompleted: 0,
     isPlayerParked: true,
+    multiplayerCustodyRemainingSec: 0,
+    multiplayerCrewBotScale: 1,
+    multiplayerTotalBotsCount: 0,
   };
 
   public currentWeather: GaithersburgWeather = (() => {
@@ -2017,11 +2077,26 @@ export class PhysicsEngine {
   }
 
   public update(delta: number, input: UnifiedInput) {
+    if (this.multiplayerCustodyTimer > 0) {
+      this.multiplayerCustodyTimer = Math.max(0, this.multiplayerCustodyTimer - Math.min(delta, 0.05));
+      this.cityPursuitStats.multiplayerCustodyRemainingSec = Math.ceil(this.multiplayerCustodyTimer);
+      this.playerSpeedKmh = 0;
+    } else if (this.cityPursuitStats.multiplayerCustodyRemainingSec > 0) {
+      this.cityPursuitStats.multiplayerCustodyRemainingSec = 0;
+    }
     if (this.isMinigamePaused) {
       soundEngine.updateEngine(0, 0, 0, false, 0, false);
       return;
     }
+    const effectiveInput: UnifiedInput =
+      this.multiplayerCustodyTimer > 0
+        ? { ...input, throttle: 0, brake: 1, steer: 0, handbrake: true }
+        : input;
+    void effectiveInput;
     const dt = Math.min(delta, 0.035);
+    if (this.multiplayerCustodyTimer > 0) {
+      input = { ...input, throttle: 0, brake: 1, steer: 0, handbrake: true };
+    }
     this.handbrakeActive = Boolean(input.handbrake);
     this.cityPursuitStats.handbrakeActive = this.handbrakeActive;
 
@@ -6446,21 +6521,405 @@ export class PhysicsEngine {
     return { valid: false, reason: 'NO REASONABLE SUSPICION OR PROBABLE CAUSE: Driver has no infractions or active warrants' };
   }
 
-  public clockInPoliceDuty(): { success: boolean; message: string } {
+  public setMultiplayerCallbacks(callbacks: typeof this.multiplayerCallbacks) {
+    this.multiplayerCallbacks = callbacks;
+  }
+
+  public setMultiplayerPeersSnapshot(peers: typeof this.multiplayerPeersList) {
+    this.multiplayerPeersList = peers;
+  }
+
+  public setMultiplayerAiPoliceDisabled(disabled: boolean) {
+    this.multiplayerAiPoliceDisabled = disabled;
+    if (disabled) {
+      this.clearAllCityRoadblocks();
+      for (const cop of this.cityPoliceCars) {
+        cop.isChasing = false;
+        cop.built.setSirenActive(false, 0);
+        cop.built.root.visible = false;
+      }
+    }
+  }
+
+  public setMultiplayerCrewInfo(info: {
+    crewId: string | null;
+    crewName: string | null;
+    localCrewCount: number;
+    maxCrewCountInServer: number;
+  }) {
+    const prevScale = this.multiplayerBotScaleLevel;
+    this.multiplayerCrewId = info.crewId;
+    this.multiplayerCrewName = info.crewName;
+    this.multiplayerCrewMemberCount = Math.max(1, info.localCrewCount);
+    const nextScale = Math.max(1, Math.min(6, info.maxCrewCountInServer));
+    this.multiplayerBotScaleLevel = nextScale;
+    this.cityPursuitStats.multiplayerCrewBotScale = nextScale;
+    if (this.isCityMode && nextScale !== prevScale) {
+      this.syncCrewEscalatedBots(nextScale, nextScale > prevScale);
+    } else if (this.isCityMode) {
+      this.cityPursuitStats.multiplayerTotalBotsCount =
+        this.cityCivilianCars.length + (this.multiplayerAiPoliceDisabled ? 0 : this.cityPoliceCars.length);
+    }
+  }
+
+  private syncCrewEscalatedBots(scaleLevel: number, announceIncrease: boolean) {
+    const extraLevel = Math.max(0, scaleLevel - 1);
+    const desiredExtraCops = this.multiplayerAiPoliceDisabled ? 0 : Math.min(20, extraLevel * 5);
+    const desiredExtraCivs = Math.min(48, extraLevel * 16);
+
+    // 1. Trim or top-up crew-escalated Police Interceptors
+    const baseCops = this.cityPoliceCars.filter((c) => !c.id.startsWith('pd_crew_'));
+    const crewCops = this.cityPoliceCars.filter((c) => c.id.startsWith('pd_crew_'));
+    while (crewCops.length > desiredExtraCops) {
+      const removed = crewCops.pop();
+      if (removed) {
+        this.track.group.remove(removed.built.root);
+      }
+    }
+    this.cityPoliceCars = [...baseCops, ...crewCops];
+
+    while (crewCops.length < desiredExtraCops && ALL_MARYLAND_ROADS.length > 0) {
+      const pIdx = crewCops.length;
+      const road = ALL_MARYLAND_ROADS[(pIdx * 3 + 2) % ALL_MARYLAND_ROADS.length];
+      const pts = road.points;
+      if (pts.length < 2) break;
+      const segIdx = Math.floor((pts.length - 1) * ((0.25 + pIdx * 0.17) % 0.85));
+      const routeDir: 1 | -1 = pIdx % 2 === 0 ? 1 : -1;
+      const t = 0.5;
+      const aPt = pts[segIdx];
+      const bPt = pts[segIdx + 1];
+      const dx = bPt.x - aPt.x;
+      const dz = bPt.z - aPt.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const dirX = (dx / len) * routeDir;
+      const dirZ = (dz / len) * routeDir;
+      const laneOff = road.dividedMedianWidth
+        ? road.dividedMedianWidth * 0.5 + 3.4
+        : Math.min(CITY_LANE_OFFSET, road.width * 0.24);
+      const cx = aPt.x + dx * t + -dirZ * laneOff;
+      const cz = aPt.z + dz * t + dirX * laneOff;
+      const heading = Math.atan2(-dirX, -dirZ);
+      const built = buildPoliceInterceptorMesh();
+      const pos = new THREE.Vector3(cx, 0.25, cz);
+      built.root.position.copy(pos);
+      built.root.rotation.y = heading;
+      this.track.group.add(built.root);
+
+      const newCop: PoliceCarEntity = {
+        id: `pd_crew_${pIdx + 1}`,
+        built,
+        pos,
+        heading,
+        speedKmh: 88,
+        patrolAxis: Math.abs(dirZ) >= Math.abs(dirX) ? 'ns' : 'ew',
+        patrolDir: Math.abs(dirZ) >= Math.abs(dirX) ? (dirZ >= 0 ? 1 : -1) : dirX >= 0 ? 1 : -1,
+        patrolLineCoord: laneOff,
+        hitCooldown: 0,
+        stuckTimer: 0,
+        routePoints: pts,
+        routeSegIdx: segIdx,
+        routeSegProgress: t,
+        routeDir,
+      };
+      crewCops.push(newCop);
+      this.cityPoliceCars.push(newCop);
+    }
+
+    // 2. Trim or top-up crew-escalated Civilian & Rival Street Bots
+    const baseCivs = this.cityCivilianCars.filter((c) => !c.id.startsWith('civ_crew_'));
+    const crewCivs = this.cityCivilianCars.filter((c) => c.id.startsWith('civ_crew_'));
+    while (crewCivs.length > desiredExtraCivs) {
+      const removed = crewCivs.pop();
+      if (removed) {
+        this.track.group.remove(removed.built.root);
+      }
+    }
+    this.cityCivilianCars = [...baseCivs, ...crewCivs];
+
+    const crewBotModels = [
+      { name: 'Dodge Charger SRT', style: 'sedan' as const },
+      { name: 'Ford Mustang GT', style: 'coupe' as const },
+      { name: 'BMW M340i', style: 'sedan' as const },
+      { name: 'Chevrolet Tahoe RST', style: 'suv' as const },
+      { name: 'Subaru WRX STI', style: 'sedan' as const },
+    ];
+    const crewBotColors = [
+      { hex: 0xef4444, name: 'Crimson Red' },
+      { hex: 0x38bdf8, name: 'Sky Blue' },
+      { hex: 0xf59e0b, name: 'Amber Gold' },
+      { hex: 0x10b981, name: 'Emerald Metallic' },
+      { hex: 0xe2e8f0, name: 'Pearl White' },
+    ];
+
+    while (crewCivs.length < desiredExtraCivs && ALL_MARYLAND_ROADS.length > 0) {
+      const cIdx = crewCivs.length;
+      const road = ALL_MARYLAND_ROADS[(cIdx * 5 + 1) % ALL_MARYLAND_ROADS.length];
+      const pts = road.points;
+      if (pts.length < 2) break;
+      const segIdx = Math.floor((pts.length - 1) * ((0.15 + cIdx * 0.13) % 0.85));
+      const routeDir: 1 | -1 = cIdx % 2 === 0 ? 1 : -1;
+      const t = 0.35 + ((cIdx * 0.19) % 0.45);
+      const aPt = pts[segIdx];
+      const bPt = pts[segIdx + 1];
+      const dx = bPt.x - aPt.x;
+      const dz = bPt.z - aPt.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const dirX = (dx / len) * routeDir;
+      const dirZ = (dz / len) * routeDir;
+      const laneOff = road.dividedMedianWidth
+        ? road.dividedMedianWidth * 0.5 + 3.4
+        : Math.min(CITY_LANE_OFFSET, road.width * 0.24);
+      const cx = aPt.x + dx * t + -dirZ * laneOff;
+      const cz = aPt.z + dz * t + dirX * laneOff;
+      const heading = Math.atan2(-dirX, -dirZ);
+      const model = crewBotModels[cIdx % crewBotModels.length];
+      const colorSpec = crewBotColors[cIdx % crewBotColors.length];
+      const built = buildCivilianCarMesh(colorSpec.hex, model.style);
+      const pos = new THREE.Vector3(cx, 0.25, cz);
+      built.root.position.copy(pos);
+      built.root.rotation.y = heading;
+      this.track.group.add(built.root);
+
+      const isSpeeder = cIdx % 3 === 0;
+      const isFelon = cIdx % 7 === 3;
+      const mappedRegion: 'baltimore' | 'gaithersburg' | 'corridor' =
+        road.region === 'gaithersburg'
+          ? 'gaithersburg'
+          : road.region === 'baltimore'
+          ? 'baltimore'
+          : 'corridor';
+
+      const extraCiv: CivilianCarEntity = {
+        id: `civ_crew_${cIdx}`,
+        built,
+        pos,
+        heading,
+        speedKmh: isSpeeder ? 115 : 74,
+        cruiseSpeedKmh: isSpeeder ? 115 : 74,
+        axis: Math.abs(dirZ) >= Math.abs(dirX) ? 'ns' : 'ew',
+        dir: Math.abs(dirZ) >= Math.abs(dirX) ? (dirZ >= 0 ? 1 : -1) : dirX >= 0 ? 1 : -1,
+        lineCoord: 0,
+        laneOffset: laneOff,
+        hitCooldown: 0,
+        spinTimer: 0,
+        hitVelX: 0,
+        hitVelZ: 0,
+        modelName: model.name,
+        licensePlate: `${200 + cIdx}-CRW`,
+        colorName: colorSpec.name,
+        crimeType: isFelon ? 'wanted_felon' : isSpeeder ? 'speeding' : 'none',
+        hasActiveWarrant: isFelon,
+        warrantReason: isFelon ? 'Crew Escalation Rival Suspect' : '',
+        clockedSpeedMph: 0,
+        redLightRunWitnessed: false,
+        isFleeingFromOtherCop: false,
+        isFleeing: false,
+        isStopped: false,
+        leftSignalActive: false,
+        rightSignalActive: false,
+        hazardActive: false,
+        region: mappedRegion,
+        routePoints: pts,
+        routeSegIdx: segIdx,
+        routeSegProgress: t,
+        routeDir,
+      };
+      crewCivs.push(extraCiv);
+      this.cityCivilianCars.push(extraCiv);
+    }
+
+    this.cityPursuitStats.multiplayerTotalBotsCount =
+      this.cityCivilianCars.length + (this.multiplayerAiPoliceDisabled ? 0 : this.cityPoliceCars.length);
+
+    if (announceIncrease && extraLevel > 0) {
+      soundEngine.playStartLightBeep(true);
+      this.cityPursuitStats.activeAlertBanner =
+        desiredExtraCops > 0
+          ? `⚡ CREW TEAM-UP BOT SCALING (x${scaleLevel}): +${desiredExtraCops} AI POLICE & +${desiredExtraCivs} STREET BOTS DEPLOYED!`
+          : `⚡ CREW TEAM-UP BOT SCALING (x${scaleLevel}): +${desiredExtraCivs} EXTRA TRAFFIC & RIVAL BOTS DEPLOYED!`;
+      this.cityPursuitStats.activeAlertTimer = 5.5;
+    }
+  }
+
+  public applyMultiplayerHeistPayout(ev: {
+    totalBanked: number;
+    shareAmount: number;
+    splitCount: number;
+    targetName: string;
+    earnerName: string;
+    isCrewSplit: boolean;
+    isLocalRecipient: boolean;
+  }) {
+    if (!this.isCityMode) return;
+    if (ev.isLocalRecipient && ev.isCrewSplit) {
+      this.pendingHeistLoot = null;
+      this.cityPursuitStats.pendingHeistLoot = null;
+      this.activeRobberyState = null;
+
+      this.citySave.streetCash += ev.shareAmount;
+      this.citySave.totalHeistsCompleted = (this.citySave.totalHeistsCompleted || 0) + 1;
+      this.citySave.streetRepLevel =
+        1 +
+        Math.floor(
+          (this.citySave.completedMissions +
+            (this.citySave.totalHeistsCompleted || 0) +
+            (this.citySave.totalJobsCompleted || 0)) /
+            2
+        );
+      saveMetroCitySave(this.citySave);
+
+      this.cityPursuitStats.streetCash = this.citySave.streetCash;
+      this.cityPursuitStats.totalHeistsCompleted = this.citySave.totalHeistsCompleted;
+      this.cityPursuitStats.streetRepLevel = this.citySave.streetRepLevel;
+      this.cityPursuitStats.inDebt = this.citySave.streetCash < 0;
+      this.cityPursuitStats.heistDebtAmount = Math.max(0, -this.citySave.streetCash);
+
+      this.cityPursuitStats.wantedStars = 0;
+      this.cityPursuitStats.hasActiveWarrant = false;
+      this.cityPursuitStats.unpaidRedLightTickets = 0;
+      this.cityPursuitStats.pursuitState = 'CLEAR';
+      this.cityPursuitStats.escapeProgress = 0;
+      this.cityPursuitStats.bustProgress = 0;
+      this.clearAllCityRoadblocks();
+      for (const cop of this.cityPoliceCars) {
+        cop.built.setSirenActive(false, 0);
+      }
+
+      soundEngine.playStartLightBeep(true);
+      this.awardStreetSkillBonus(`💰 CREW HEIST SPLIT (${ev.splitCount}x)`, ev.shareAmount);
+      this.cityPursuitStats.activeAlertBanner = `💰 CREW HEIST SPLIT (${ev.splitCount} WAYS): ${ev.targetName.toUpperCase()} ($${ev.totalBanked.toLocaleString()}) → YOUR CUT +$${ev.shareAmount.toLocaleString()}!`;
+      this.cityPursuitStats.activeAlertTimer = 6.5;
+    } else if (!ev.isLocalRecipient) {
+      this.cityPursuitStats.activeAlertBanner =
+        ev.splitCount > 1
+          ? `📻 ${ev.earnerName.toUpperCase()}'S CREW ESCAPED ${ev.targetName.toUpperCase()} ($${ev.totalBanked.toLocaleString()} SPLIT ${ev.splitCount} WAYS)!`
+          : `📻 ${ev.earnerName.toUpperCase()} ESCAPED WITH $${ev.totalBanked.toLocaleString()} FROM ${ev.targetName.toUpperCase()}!`;
+      this.cityPursuitStats.activeAlertTimer = 4.5;
+    }
+  }
+
+  public applyCrewRobberyAlertAssist(alert: {
+    robberName: string;
+    targetName: string;
+    x: number;
+    z: number;
+    potentialCash: number;
+    crewSize?: number;
+  }) {
+    if (!this.isCityMode || this.cityPursuitStats.isPoliceOnDuty) return;
+    const dist = Math.hypot(alert.x - this.playerPos.x, alert.z - this.playerPos.z);
+    if (dist <= 200) {
+      this.cityPursuitStats.wantedStars = Math.max(this.cityPursuitStats.wantedStars, 5);
+      this.cityPursuitStats.pursuitState = 'PURSUIT';
+      this.cityPursuitStats.escapeProgress = 0;
+      this.recentRobberyHeatTimer = Math.max(this.recentRobberyHeatTimer, 210);
+    }
+    const splitPreview = Math.max(1, alert.crewSize || this.multiplayerCrewMemberCount || 2);
+    const estCut = Math.round(alert.potentialCash / splitPreview);
+    soundEngine.playStartLightBeep(true);
+    this.cityPursuitStats.activeAlertBanner = `🤝 CREW HEIST: ${alert.robberName.toUpperCase()} ROBBING ${alert.targetName.toUpperCase()} (~$${estCut.toLocaleString()} EACH SPLIT)! BACKUP & ESCAPE!`;
+    this.cityPursuitStats.activeAlertTimer = 6.5;
+  }
+
+  public applyMultiplayerArrestConfirmed(ev: {
+    copId: string;
+    copName: string;
+    targetId: string;
+    targetName: string;
+    bankName: string;
+    seizedLoot: number;
+    copReward: number;
+    robberFine: number;
+    jailSec: number;
+    isLocalTarget: boolean;
+    isLocalCop: boolean;
+  }) {
+    if (!this.isCityMode) return;
+    if (ev.isLocalTarget) {
+      this.isMinigamePaused = false;
+      this.cityPursuitStats.activeBankMinigameTarget = null;
+      this.cityPursuitStats.activeLockpickTarget = null;
+      this.activeRobberyState = null;
+      this.pendingHeistLoot = null;
+      this.cityPursuitStats.pendingHeistLoot = null;
+      this.recentRobberyHeatTimer = 0;
+
+      this.citySave.bankRobberyBustCount = (this.citySave.bankRobberyBustCount || 0) + 1;
+      this.citySave.streetCash -= Math.max(0, Math.round(ev.robberFine || 0));
+      saveMetroCitySave(this.citySave);
+      this.cityPursuitStats.streetCash = this.citySave.streetCash;
+      this.cityPursuitStats.bankRobberyBustCount = this.citySave.bankRobberyBustCount;
+      this.cityPursuitStats.inDebt = this.citySave.streetCash < 0;
+      this.cityPursuitStats.heistDebtAmount = Math.max(0, -this.citySave.streetCash);
+
+      this.cityPursuitStats.wantedStars = 0;
+      this.cityPursuitStats.hasActiveWarrant = false;
+      this.cityPursuitStats.pursuitState = 'BUSTED';
+      this.cityPursuitStats.bustProgress = 0;
+      this.cityPursuitStats.escapeProgress = 0;
+      this.clearAllCityRoadblocks();
+      this.playerSpeedKmh = 0;
+      this.playerPos.set(1308, 0.33, -222);
+      this.playerHeading = 0;
+      this.multiplayerCustodyTimer = Math.max(5, ev.jailSec || 8);
+      this.cityPursuitStats.multiplayerCustodyRemainingSec = Math.ceil(this.multiplayerCustodyTimer);
+
+      soundEngine.playCrash(0.55);
+      this.cityPursuitStats.activeAlertBanner = `🚨 ARRESTED BY OFFICER ${ev.copName.toUpperCase()} (${ev.bankName.toUpperCase()})! SEIZED $${(ev.seizedLoot || 0).toLocaleString()} + -$${(ev.robberFine || 0).toLocaleString()} BAIL (${ev.jailSec}S CUSTODY)!`;
+      this.cityPursuitStats.activeAlertTimer = 8.0;
+    } else if (ev.isLocalCop) {
+      this.cityPursuitStats.policeShiftEarnings += ev.copReward;
+      this.citySave.streetCash += ev.copReward;
+      this.cityPursuitStats.totalArrestsMade++;
+      saveMetroCitySave(this.citySave);
+      this.cityPursuitStats.streetCash = this.citySave.streetCash;
+      this.cityPursuitStats.inDebt = this.citySave.streetCash < 0;
+      this.cityPursuitStats.heistDebtAmount = Math.max(0, -this.citySave.streetCash);
+
+      const totalOps = this.cityPursuitStats.totalArrestsMade * 2 + this.cityPursuitStats.totalTicketsIssued;
+      if (totalOps >= 15) this.cityPursuitStats.policeRank = 'Chief';
+      else if (totalOps >= 10) this.cityPursuitStats.policeRank = 'Captain';
+      else if (totalOps >= 6) this.cityPursuitStats.policeRank = 'Lieutenant';
+      else if (totalOps >= 3) this.cityPursuitStats.policeRank = 'Sergeant';
+      else if (totalOps >= 1) this.cityPursuitStats.policeRank = 'Senior Officer';
+
+      this.cityPursuitStats.radarTarget = null;
+      soundEngine.playStartLightBeep(true);
+      this.cityPursuitStats.activeAlertBanner = `⚖️ ARRESTED ${ev.targetName.toUpperCase()} (${ev.bankName.toUpperCase()})! +$${ev.copReward.toLocaleString()} BOUNTY ADDED!`;
+      this.cityPursuitStats.activeAlertTimer = 6.5;
+    } else {
+      this.cityPursuitStats.activeAlertBanner = `📻 911: Officer ${ev.copName} arrested ${ev.targetName} (${ev.bankName})!`;
+      this.cityPursuitStats.activeAlertTimer = 5.0;
+    }
+  }
+
+  public clockInPoliceDuty(bypassPrecinctCheck: boolean = false): { success: boolean; message: string } {
     if (!this.isCityMode) return { success: false, message: 'Not in Metro City Mode' };
     const hq = MD_LANDMARKS.baltimorePoliceHQ;
     const distToPrecinct = Math.hypot(this.playerPos.x - hq.x, this.playerPos.z - hq.z);
-    if (distToPrecinct > 28 && !this.cityPursuitStats.isPoliceOnDuty) {
+    if (!bypassPrecinctCheck && distToPrecinct > 28 && !this.cityPursuitStats.isPoliceOnDuty) {
       this.setCityGpsTarget(hq.x, hq.z, '⭐ Baltimore Police HQ (601 E Fayette St)', '#38bdf8');
       this.cityPursuitStats.activeAlertBanner = `🏢 DRIVE TO THE GLOWING BALTIMORE POLICE HQ BEACON (E FAYETTE ST) TO BECOME A POLICE OFFICER! (GPS SET)`;
       this.cityPursuitStats.activeAlertTimer = 5.0;
       return { success: false, message: 'Too far from Police Precinct Glowing Spot' };
+    }
+    if (this.pendingHeistLoot || this.cityPursuitStats.wantedStars > 0 || this.cityPursuitStats.activeBankMinigameTarget?.mode === 'heist') {
+      soundEngine.playCrash(0.25);
+      this.cityPursuitStats.activeAlertBanner = `❌ CANNOT CLOCK IN WHILE WANTED OR ROBBING! CLEAR YOUR HEAT FIRST!`;
+      this.cityPursuitStats.activeAlertTimer = 4.0;
+      return { success: false, message: 'Cannot become cop while wanted or robbing' };
     }
 
     this.cityPursuitStats.isPoliceOnDuty = true;
     this.cityPursuitStats.policeShiftEarnings = 0;
     this.cityPursuitStats.policeSirenActive = true;
     this.cityPursuitStats.authorizedChaseSuspectId = null;
+
+    if (bypassPrecinctCheck) {
+      this.playerPos.set(1295, 0.33, -224);
+      this.playerHeading = 0;
+      this.playerSpeedKmh = 0;
+    }
 
     // Immediately trigger vehicle police livery decals, push bumper, and rooftop siren lightbar!
     updateVehicleLighting(
@@ -6473,6 +6932,7 @@ export class PhysicsEngine {
       true
     );
 
+    this.multiplayerCallbacks.onRoleChange?.('cop');
     soundEngine.playStartLightBeep(true);
     this.cityPursuitStats.activeAlertBanner = `⭐ BADGE AWARDED: MCPD ${this.cityPursuitStats.policeRank.toUpperCase()}! PATROL CRUISER EQUIPPED! SIRENS & SPEED RADAR READY!`;
     this.cityPursuitStats.activeAlertTimer = 6.0;
@@ -6505,6 +6965,7 @@ export class PhysicsEngine {
       false
     );
 
+    this.multiplayerCallbacks.onRoleChange?.('civilian');
     soundEngine.playStartLightBeep(true);
     this.cityPursuitStats.activeAlertBanner = `📋 MCPD SHIFT ENDED! COLLECTED +$${payout.toLocaleString()} (+$${baseStipend.toLocaleString()} BASE STIPEND + EARNINGS)!`;
     this.cityPursuitStats.activeAlertTimer = 5.5;
@@ -6791,7 +7252,41 @@ export class PhysicsEngine {
     if (!this.isCityMode || !this.cityPursuitStats.isPoliceOnDuty) {
       return { success: false, message: 'Must be on police duty' };
     }
+    if (this.multiplayerCustodyTimer > 0) {
+      return { success: false, message: 'Cannot arrest while in custody' };
+    }
+
+    // 1. Prioritize Human Multiplayer Bank Robbers / Felons within breach/takedown range!
+    let closestEligiblePeer: (typeof this.multiplayerPeersList)[number] | null = null;
+    let closestPeerDist = Infinity;
+    for (const peer of this.multiplayerPeersList) {
+      if (this.multiplayerCrewId && peer.crewId && peer.crewId === this.multiplayerCrewId) continue;
+      const isFelon = Boolean(peer.isRobbingBank || peer.carryingLoot > 0 || peer.wantedStars >= 3);
+      if (!isFelon || peer.isArrested) continue;
+      const dCar = Math.hypot(peer.x - this.playerPos.x, peer.z - this.playerPos.z);
+      const dBank =
+        peer.isRobbingBank && typeof peer.robberyX === 'number' && typeof peer.robberyZ === 'number'
+          ? Math.hypot(peer.robberyX - this.playerPos.x, peer.robberyZ - this.playerPos.z)
+          : Infinity;
+      const dEff = Math.min(dCar, dBank);
+      if (dEff < closestPeerDist) {
+        closestPeerDist = dEff;
+        closestEligiblePeer = peer;
+      }
+    }
+
     const target = this.cityPursuitStats.radarTarget;
+    if (
+      (target?.isHumanPlayer && target.playerId) ||
+      (closestEligiblePeer && closestPeerDist <= (closestEligiblePeer.isRobbingBank ? 36 : 28))
+    ) {
+      const peerId = (target?.isHumanPlayer && target.playerId) || closestEligiblePeer?.playerId;
+      if (peerId && this.multiplayerCallbacks.onArrestAttempt) {
+        this.multiplayerCallbacks.onArrestAttempt(peerId);
+        return { success: true, message: 'Multiplayer arrest transmitted to server' };
+      }
+    }
+
     if (!target) return { success: false, message: 'No vehicle selected' };
 
     const civ = this.cityCivilianCars.find((c) => c.id === target.civId);
@@ -7655,6 +8150,14 @@ export class PhysicsEngine {
       mode: 'heist',
       exteriorProfile: this.getHouseExteriorProfile(house.id, house.x, house.z),
     };
+    this.multiplayerCallbacks.onRobberyStart?.({
+      targetId: robTargetId,
+      targetName: house.name,
+      category: 'HOUSE',
+      x: house.x,
+      z: house.z,
+      potentialCash: payoutCash,
+    });
     soundEngine.playStartLightBeep(true);
   }
 
@@ -7941,6 +8444,13 @@ export class PhysicsEngine {
   public triggerRobberyAtNearestTarget(targetId?: string) {
     if (!this.isCityMode) return;
 
+    if (this.multiplayerCustodyTimer > 0) {
+      soundEngine.playCrash(0.2);
+      this.cityPursuitStats.activeAlertBanner = `🔒 IN POLICE CUSTODY (${Math.ceil(this.multiplayerCustodyTimer)}S REMAINING) — CANNOT ROB BANKS!`;
+      this.cityPursuitStats.activeAlertTimer = 3.0;
+      return;
+    }
+
     // "once i am an officer i cannot rob any places"
     if (this.cityPursuitStats.isPoliceOnDuty) {
       soundEngine.playCrash(0.25);
@@ -8049,6 +8559,14 @@ export class PhysicsEngine {
           ? this.getHouseExteriorProfile(target.id, target.x, target.z)
           : undefined,
     };
+    this.multiplayerCallbacks.onRobberyStart?.({
+      targetId: target.id,
+      targetName: target.name,
+      category: target.category,
+      x: target.x,
+      z: target.z,
+      potentialCash: target.payoutCash,
+    });
     soundEngine.playStartLightBeep(true);
     return;
   }
@@ -8141,6 +8659,7 @@ export class PhysicsEngine {
       this.cityPursuitStats.bustProgress = 0;
       this.recentRobberyHeatTimer = Math.max(this.recentRobberyHeatTimer, 210);
       this.dispatchNearbyPoliceUnitsForRobbery(2);
+      this.multiplayerCallbacks.onRobberyAbort?.();
       soundEngine.playStartLightBeep(true);
       this.addCityViolationAlert(
         `🔒 ${aborted.name.toUpperCase()} ON LOCKDOWN! ABORTED BREAK-IN — ★${this.cityPursuitStats.wantedStars} POLICE CHASE!`,
@@ -8296,8 +8815,13 @@ export class PhysicsEngine {
     this.cityPursuitStats.bustProgress = 0;
 
     soundEngine.playStartLightBeep(true);
+    this.multiplayerCallbacks.onRobberyComplete?.(target.payoutCash);
+    const crewSplitSuffix =
+      this.multiplayerCrewMemberCount > 1
+        ? ` (CREW SPLIT ${this.multiplayerCrewMemberCount} WAYS ON ESCAPE)`
+        : '';
     this.addCityViolationAlert(
-      `🚨 ROBBED ${target.name.toUpperCase()} ($${totalCarryAmount.toLocaleString()} IN TRUNK)! ★5 CHASE — FLEE TO YOUR HOUSE (${home.name.toUpperCase()}) UNSEEN BY POLICE!`,
+      `🚨 ROBBED ${target.name.toUpperCase()} ($${totalCarryAmount.toLocaleString()} IN TRUNK${crewSplitSuffix})! ★5 CHASE — FLEE TO YOUR HOUSE (${home.name.toUpperCase()}) UNSEEN BY POLICE!`,
       `Armed Heist @ ${target.name} ($${target.payoutCash.toLocaleString()} Loot) — ★5 Manhunt Active`,
       5,
       target.payoutCash
@@ -9055,46 +9579,108 @@ export class PhysicsEngine {
 
     // 3d. Police Officer Radar Speed Gun Target Cone Scanning (only active when on police duty)
     if (this.cityPursuitStats.isPoliceOnDuty) {
-      let bestRadarTarget: CivilianCarEntity | null = null;
-      let bestRadarDist = 65.0;
-
-      for (let rIdx = 0; rIdx < this.cityCivilianCars.length; rIdx++) {
-        const civ = this.cityCivilianCars[rIdx];
-        const dx = civ.pos.x - this.playerPos.x;
-        const dz = civ.pos.z - this.playerPos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < bestRadarDist) {
-          const forwardDot = (-dx * Math.sin(this.playerHeading) + -dz * Math.cos(this.playerHeading)) / dist;
-          if (forwardDot > 0.65) {
-            bestRadarDist = dist;
-            bestRadarTarget = civ;
+      // First check Multiplayer Human Bank Robbers / Felons within 95m (or 42m near a bank they're robbing)
+      let bestHumanPeer: (typeof this.multiplayerPeersList)[number] | null = null;
+      let bestHumanDist = 95.0;
+      for (const peer of this.multiplayerPeersList) {
+        if (peer.isArrested) continue;
+        if (this.multiplayerCrewId && peer.crewId && peer.crewId === this.multiplayerCrewId) continue;
+        const isFelon = Boolean(peer.isRobbingBank || peer.carryingLoot > 0 || peer.wantedStars >= 3);
+        const dCar = Math.hypot(peer.x - this.playerPos.x, peer.z - this.playerPos.z);
+        const dBank =
+          peer.isRobbingBank && typeof peer.robberyX === 'number' && typeof peer.robberyZ === 'number'
+            ? Math.hypot(peer.robberyX - this.playerPos.x, peer.robberyZ - this.playerPos.z)
+            : Infinity;
+        const dEff = Math.min(dCar, dBank);
+        if (dEff < bestHumanDist && (isFelon || dCar < 55)) {
+          if (isFelon || !bestHumanPeer || (!bestHumanPeer.isRobbingBank && bestHumanPeer.wantedStars < 3)) {
+            bestHumanDist = dEff;
+            bestHumanPeer = peer;
           }
         }
       }
 
-      if (bestRadarTarget) {
-        const clockedMph = Math.round(bestRadarTarget.speedKmh * 0.621371);
-        bestRadarTarget.clockedSpeedMph = clockedMph;
-        const pc = this.checkProbableCauseForCar(bestRadarTarget);
-        const targetZone = this.getSpeedLimitAtPosition(bestRadarTarget.pos.x, bestRadarTarget.pos.z);
+      if (bestHumanPeer && (bestHumanPeer.isRobbingBank || bestHumanPeer.carryingLoot > 0 || bestHumanPeer.wantedStars >= 3 || bestHumanDist < 40)) {
+        const clockedMph = Math.round(Math.abs(bestHumanPeer.speedKmh) * 0.621371);
+        const targetZone = this.getSpeedLimitAtPosition(bestHumanPeer.x, bestHumanPeer.z);
+        const isFelon = Boolean(bestHumanPeer.isRobbingBank || bestHumanPeer.carryingLoot > 0 || bestHumanPeer.wantedStars >= 3);
+        const pcReason = bestHumanPeer.isRobbingBank
+          ? `LIVE 911: Robbing ${bestHumanPeer.robberyTargetName || 'Bank'} (${Math.round(bestHumanDist)}m) — Press [F] within 34m to Arrest!`
+          : bestHumanPeer.carryingLoot > 0
+          ? `FLEEING ROBBER carrying $${bestHumanPeer.carryingLoot.toLocaleString()} loot — Press [F] within 26m to Arrest!`
+          : bestHumanPeer.wantedStars >= 3
+          ? `★${bestHumanPeer.wantedStars} FELONY SUSPECT — Press [F] within 26m to Arrest!`
+          : clockedMph > targetZone.limitMph + 12
+          ? `Speeding ${clockedMph} MPH in ${targetZone.limitMph} MPH zone`
+          : 'Human Driver — no felony warrant active';
 
         this.cityPursuitStats.radarTarget = {
-          civId: bestRadarTarget.id,
-          modelName: bestRadarTarget.modelName,
-          licensePlate: bestRadarTarget.licensePlate,
-          colorName: bestRadarTarget.colorName,
+          civId: `peer_${bestHumanPeer.playerId}`,
+          playerId: bestHumanPeer.playerId,
+          isHumanPlayer: true,
+          isRobbingBank: bestHumanPeer.isRobbingBank,
+          robberyTargetName: bestHumanPeer.robberyTargetName,
+          carryingLoot: bestHumanPeer.carryingLoot,
+          modelName: `${bestHumanPeer.name} (${bestHumanPeer.isPoliceOnDuty ? 'MCPD' : 'Player'})`,
+          licensePlate: 'PLAYER',
+          colorName: bestHumanPeer.isRobbingBank ? 'ROBBER' : bestHumanPeer.isPoliceOnDuty ? 'UNIT' : 'DRIVER',
           clockedSpeedMph: clockedMph,
           speedLimitMph: targetZone.limitMph,
-          distMeters: Math.round(bestRadarDist),
-          status: bestRadarTarget.crimeType === 'none' ? 'CLEAN' : (bestRadarTarget.crimeType.toUpperCase() as any),
-          probableCauseValid: pc.valid,
-          probableCauseReason: pc.reason,
-          isStopped: Boolean(bestRadarTarget.isStopped),
-          isFleeing: Boolean(bestRadarTarget.isFleeing || bestRadarTarget.isFleeingHitAndRun),
-          hidingInHouseAddress: bestRadarTarget.hidingInHouseAddress,
+          distMeters: Math.round(bestHumanDist),
+          status: bestHumanPeer.isRobbingBank
+            ? 'ROBBING_BANK'
+            : bestHumanPeer.carryingLoot > 0 || bestHumanPeer.wantedStars >= 3
+            ? 'BANK_ROBBER'
+            : clockedMph > targetZone.limitMph + 12
+            ? 'SPEEDING'
+            : 'CLEAN',
+          probableCauseValid: isFelon,
+          probableCauseReason: pcReason,
+          isStopped: Math.abs(bestHumanPeer.speedKmh) < 12,
+          isFleeing: bestHumanPeer.carryingLoot > 0 && Math.abs(bestHumanPeer.speedKmh) > 25,
         };
       } else {
-        this.cityPursuitStats.radarTarget = null;
+        let bestRadarTarget: CivilianCarEntity | null = null;
+        let bestRadarDist = 65.0;
+
+        for (let rIdx = 0; rIdx < this.cityCivilianCars.length; rIdx++) {
+          const civ = this.cityCivilianCars[rIdx];
+          const dx = civ.pos.x - this.playerPos.x;
+          const dz = civ.pos.z - this.playerPos.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < bestRadarDist) {
+            const forwardDot = (-dx * Math.sin(this.playerHeading) + -dz * Math.cos(this.playerHeading)) / dist;
+            if (forwardDot > 0.65) {
+              bestRadarDist = dist;
+              bestRadarTarget = civ;
+            }
+          }
+        }
+
+        if (bestRadarTarget) {
+          const clockedMph = Math.round(bestRadarTarget.speedKmh * 0.621371);
+          bestRadarTarget.clockedSpeedMph = clockedMph;
+          const pc = this.checkProbableCauseForCar(bestRadarTarget);
+          const targetZone = this.getSpeedLimitAtPosition(bestRadarTarget.pos.x, bestRadarTarget.pos.z);
+
+          this.cityPursuitStats.radarTarget = {
+            civId: bestRadarTarget.id,
+            modelName: bestRadarTarget.modelName,
+            licensePlate: bestRadarTarget.licensePlate,
+            colorName: bestRadarTarget.colorName,
+            clockedSpeedMph: clockedMph,
+            speedLimitMph: targetZone.limitMph,
+            distMeters: Math.round(bestRadarDist),
+            status: bestRadarTarget.crimeType === 'none' ? 'CLEAN' : (bestRadarTarget.crimeType.toUpperCase() as any),
+            probableCauseValid: pc.valid,
+            probableCauseReason: pc.reason,
+            isStopped: Boolean(bestRadarTarget.isStopped),
+            isFleeing: Boolean(bestRadarTarget.isFleeing || bestRadarTarget.isFleeingHitAndRun),
+            hidingInHouseAddress: bestRadarTarget.hidingInHouseAddress,
+          };
+        } else {
+          this.cityPursuitStats.radarTarget = null;
+        }
       }
     } else {
       this.cityPursuitStats.radarTarget = null;
@@ -9911,11 +10497,51 @@ export class PhysicsEngine {
       }
     }
 
-    // 5. Update 6 Metro Police Interceptors (Balanced Realistic Speeds: 131–183 km/h, Zero Teleporting Ahead!)
+    // 5. Update Metro Police Interceptors (or hide AI cops if multiplayer server has AI Police disabled)
     const wanted = this.cityPursuitStats.wantedStars;
-    const activePursuitQuota = wanted > 0 ? Math.min(this.cityPoliceCars.length, 1 + wanted) : 0;
+    const crewExtraCops = this.multiplayerBotScaleLevel > 1 ? (this.multiplayerBotScaleLevel - 1) * 3 : 0;
+    const activePursuitQuota =
+      !this.multiplayerAiPoliceDisabled && wanted > 0
+        ? Math.min(this.cityPoliceCars.length, 1 + wanted + crewExtraCops)
+        : 0;
     this.cityPursuitStats.activePoliceUnitsCount = activePursuitQuota;
+    this.cityPursuitStats.multiplayerTotalBotsCount =
+      this.cityCivilianCars.length + (this.multiplayerAiPoliceDisabled ? 0 : this.cityPoliceCars.length);
 
+    let closestCopDist = 999;
+    let anyChasingCopSeesPlayer = false;
+
+    // In Multiplayer, human Player Cops near the player keep heat/line-of-sight active!
+    if (this.multiplayerPeersList.length > 0 && wanted > 0) {
+      for (const peer of this.multiplayerPeersList) {
+        if (peer.role !== 'cop' && !peer.isPoliceOnDuty) continue;
+        const dPeerCop = Math.hypot(peer.x - this.playerPos.x, peer.z - this.playerPos.z);
+        if (dPeerCop < closestCopDist) closestCopDist = dPeerCop;
+        if (dPeerCop < 120) {
+          anyChasingCopSeesPlayer = true;
+        }
+      }
+    }
+
+    if (this.multiplayerAiPoliceDisabled) {
+      this.cityPursuitStats.policeRadarWarning = null;
+      this.cityPursuitStats.playerBeingPulledOver = null;
+      if (this.cityPursuitStats.megaphoneSubtitle) {
+        this.cityPursuitStats.megaphoneSubtitle.timer -= dt;
+        if (this.cityPursuitStats.megaphoneSubtitle.timer <= 0) {
+          this.cityPursuitStats.megaphoneSubtitle = null;
+        }
+      }
+      if (this.cityRoadblocks.length > 0) {
+        this.clearAllCityRoadblocks();
+      }
+      for (let pIdx = 0; pIdx < this.cityPoliceCars.length; pIdx++) {
+        const cop = this.cityPoliceCars[pIdx];
+        cop.isChasing = false;
+        cop.built.setSirenActive(false, 0);
+        cop.built.root.visible = false;
+      }
+    } else {
     // Check if player is a Police Officer actively chasing an authorized suspect with sirens on:
     // "and if my sirens are on then other police officers will either help me but they definetly wont arrest me"
     const authorizedSuspect =
@@ -9988,8 +10614,7 @@ export class PhysicsEngine {
       }
     }
 
-    let closestCopDist = 999;
-    let anyChasingCopSeesPlayer = false;
+    // Closest cop distance tracked above across AI & Human Player Cops
 
     // Weather & road wetness grip multiplier shared by Police Interceptors
     const copWCond = this.currentWeather.condition;
@@ -10157,12 +10782,13 @@ export class PhysicsEngine {
         while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
         while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
+        const crewSpeedBoost = this.multiplayerBotScaleLevel > 1 ? Math.min(24, (this.multiplayerBotScaleLevel - 1) * 8) : 0;
         const { wheelSpinExtra } = stepPoliceWithTraction(
           cop,
           pIdx,
           desiredHeading,
           angleDiff,
-          118 + wanted * 13,
+          118 + wanted * 13 + crewSpeedBoost,
           76 + wanted * 3,
           34 + wanted * 4,
           2.35
@@ -10592,10 +11218,13 @@ export class PhysicsEngine {
         }
       }
     }
+    } // end if (!this.multiplayerAiPoliceDisabled)
+
+    this.cityPursuitStats.closestCopDistMeters = Math.round(closestCopDist);
 
     // 6. Pursuit Bust Meter vs Line-of-Sight Escape Cooldown
     if (this.cityPursuitStats.wantedStars > 0) {
-      if (closestCopDist < 12.5 && Math.abs(this.playerSpeedKmh) < 16) {
+      if (!this.multiplayerAiPoliceDisabled && closestCopDist < 12.5 && Math.abs(this.playerSpeedKmh) < 16) {
         this.cityPursuitStats.bustProgress = Math.min(100, this.cityPursuitStats.bustProgress + 28 * dt);
         this.cityPursuitStats.escapeProgress = Math.max(0, this.cityPursuitStats.escapeProgress - 25 * dt);
         if (this.cityPursuitStats.bustProgress >= 100) {
@@ -10721,29 +11350,13 @@ export class PhysicsEngine {
           this.cityPursuitStats.activeAlertBanner = `👁️ POLICE CAN SEE YOU! BREAK LINE-OF-SIGHT BEHIND BUILDINGS BEFORE ENTERING ${loot.homeName.toUpperCase()}!`;
           this.cityPursuitStats.activeAlertTimer = 2.2;
         } else {
-          // Clean Safehouse Getaway! Bank the stolen cash and clear all 5 Wanted Stars!
+          // Clean Safehouse Getaway! Bank (or split via server if in a crew) and clear all 5 Wanted Stars!
           const bankedCash = loot.amount;
           const targetLabel = loot.targetName;
           const houseLabel = loot.homeName;
 
           this.pendingHeistLoot = null;
           this.cityPursuitStats.pendingHeistLoot = null;
-
-          this.citySave.streetCash += bankedCash;
-          this.citySave.totalHeistsCompleted = (this.citySave.totalHeistsCompleted || 0) + 1;
-          this.citySave.streetRepLevel =
-            1 +
-            Math.floor(
-              (this.citySave.completedMissions +
-                (this.citySave.totalHeistsCompleted || 0) +
-                (this.citySave.totalJobsCompleted || 0)) /
-                2
-            );
-          saveMetroCitySave(this.citySave);
-
-          this.cityPursuitStats.streetCash = this.citySave.streetCash;
-          this.cityPursuitStats.totalHeistsCompleted = this.citySave.totalHeistsCompleted;
-          this.cityPursuitStats.streetRepLevel = this.citySave.streetRepLevel;
 
           this.cityPursuitStats.wantedStars = 0;
           this.cityPursuitStats.hasActiveWarrant = false;
@@ -10756,10 +11369,34 @@ export class PhysicsEngine {
             cop.built.setSirenActive(false, 0);
           }
 
-          soundEngine.playStartLightBeep(true);
-          this.awardStreetSkillBonus(`🏡 SAFEHOUSE GETAWAY: ${targetLabel}`, bankedCash);
-          this.cityPursuitStats.activeAlertBanner = `🏡 HID IN ${houseLabel.toUpperCase()} UNSEEN! BANKED +$${bankedCash.toLocaleString()} HEIST LOOT & CLEARED ★5 HEAT!`;
-          this.cityPursuitStats.activeAlertTimer = 6.0;
+          if (this.multiplayerCrewMemberCount > 1 && this.multiplayerCallbacks.onRobberyLaundered) {
+            soundEngine.playStartLightBeep(true);
+            this.multiplayerCallbacks.onRobberyLaundered(bankedCash, targetLabel);
+            this.cityPursuitStats.activeAlertBanner = `🏡 ESCAPED TO ${houseLabel.toUpperCase()}! SPLITTING $${bankedCash.toLocaleString()} HEIST LOOT WITH CREW...`;
+            this.cityPursuitStats.activeAlertTimer = 4.5;
+          } else {
+            this.citySave.streetCash += bankedCash;
+            this.citySave.totalHeistsCompleted = (this.citySave.totalHeistsCompleted || 0) + 1;
+            this.citySave.streetRepLevel =
+              1 +
+              Math.floor(
+                (this.citySave.completedMissions +
+                  (this.citySave.totalHeistsCompleted || 0) +
+                  (this.citySave.totalJobsCompleted || 0)) /
+                  2
+              );
+            saveMetroCitySave(this.citySave);
+
+            this.cityPursuitStats.streetCash = this.citySave.streetCash;
+            this.cityPursuitStats.totalHeistsCompleted = this.citySave.totalHeistsCompleted;
+            this.cityPursuitStats.streetRepLevel = this.citySave.streetRepLevel;
+
+            soundEngine.playStartLightBeep(true);
+            this.multiplayerCallbacks.onRobberyLaundered?.(bankedCash, targetLabel);
+            this.awardStreetSkillBonus(`🏡 SAFEHOUSE GETAWAY: ${targetLabel}`, bankedCash);
+            this.cityPursuitStats.activeAlertBanner = `🏡 HID IN ${houseLabel.toUpperCase()} UNSEEN! BANKED +$${bankedCash.toLocaleString()} HEIST LOOT & CLEARED ★5 HEAT!`;
+            this.cityPursuitStats.activeAlertTimer = 6.0;
+          }
         }
       }
     } else {
@@ -11171,15 +11808,17 @@ export class PhysicsEngine {
         playerHeading: this.playerHeading,
         gpsTarget: gpsTargetSummary,
         gpsRoute: gpsRoutePts,
-        cops: this.cityPoliceCars.map((c) => ({
-          x: c.pos.x,
-          z: c.pos.z,
-          heading: c.heading,
-          isChasing: this.cityPursuitStats.wantedStars > 0,
-          canSeePlayer:
-            this.cityPursuitStats.wantedStars > 0 &&
-            canCopSeePlayer(c.pos, this.playerPos, this.track.cityBuildings),
-        })),
+        cops: this.multiplayerAiPoliceDisabled
+          ? []
+          : this.cityPoliceCars.map((c) => ({
+              x: c.pos.x,
+              z: c.pos.z,
+              heading: c.heading,
+              isChasing: this.cityPursuitStats.wantedStars > 0,
+              canSeePlayer:
+                this.cityPursuitStats.wantedStars > 0 &&
+                canCopSeePlayer(c.pos, this.playerPos, this.track.cityBuildings),
+            })),
         civs: this.cityCivilianCars.map((c) => ({ x: c.pos.x, z: c.pos.z })),
         roadblocks: this.cityRoadblocks.map((rb) => ({
           x: rb.pos.x,
@@ -11187,11 +11826,35 @@ export class PhysicsEngine {
           heading: rb.heading,
         })),
         activeHome: safehouse,
+        multiplayerPeers: this.multiplayerPeersList.map((p) => ({
+          playerId: p.playerId,
+          name: p.name,
+          x: p.x,
+          z: p.z,
+          heading: p.heading,
+          isCop: Boolean(p.isPoliceOnDuty || p.role === 'cop'),
+          isRobbing: Boolean(p.isRobbingBank),
+          hasLoot: p.carryingLoot > 0,
+          wantedStars: p.wantedStars || 0,
+          crewId: p.crewId,
+        })),
       };
     } else if (this.cityPursuitStats.minimapData) {
       this.cityPursuitStats.minimapData.playerX = this.playerPos.x;
       this.cityPursuitStats.minimapData.playerZ = this.playerPos.z;
       this.cityPursuitStats.minimapData.playerHeading = this.playerHeading;
+      this.cityPursuitStats.minimapData.multiplayerPeers = this.multiplayerPeersList.map((p) => ({
+        playerId: p.playerId,
+        name: p.name,
+        x: p.x,
+        z: p.z,
+        heading: p.heading,
+        isCop: Boolean(p.isPoliceOnDuty || p.role === 'cop'),
+        isRobbing: Boolean(p.isRobbingBank),
+        hasLoot: p.carryingLoot > 0,
+        wantedStars: p.wantedStars || 0,
+        crewId: p.crewId,
+      }));
     }
   }
 

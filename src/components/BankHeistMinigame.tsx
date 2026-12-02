@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   buildBuildingFloorplan,
+  buildHeistArenaSeedPayload,
   BuildingFloorplan,
+  computeHeistArenaSpawnPoint,
+  computeSafeArenaRespawnPoint,
   ElevatorPortal,
   EmptyGameSlot,
   FloorActivitySpec,
   FloorNpcSpec,
   HeistFloorData,
   HeistFloorId,
+  selectHeistBotSpawns,
   VaultSpec,
   WallRect,
 } from './heistFloorplans';
@@ -21,11 +25,32 @@ import {
   HOME_FURNISHINGS_CATALOG,
   isWorkplaceShiftKind,
 } from '../game/homeFurnishings';
+import {
+  ArenaMatchRankUpdate,
+  getNpcSkillForRp,
+  loadArenaRankProfile,
+  recordArenaMatchResult,
+} from '../game/arenaRanks';
+import {
+  HeistMatchEndedEvent,
+  HeistStandingEntry,
+  multiplayerService,
+  RoomPublicState,
+} from '../services/multiplayerService';
+
+export interface ArenaNpcConfig {
+  style: '1v1' | 'solos';
+  npcCount: number;
+  difficulty: 'auto' | 'rookie' | 'pro' | 'legend';
+  botsEnabled: boolean;
+  roundDurationSec: number;
+  playerName?: string;
+}
 
 export interface BankMinigameTargetInfo {
   id: string;
   name: string;
-  category?: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'SERVICE' | 'POLICE' | 'BUILDING';
+  category?: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'SERVICE' | 'POLICE' | 'BUILDING' | 'ARENA';
   buildingHeight?: number;
   buildingStories?: number;
   payoutCash: number;
@@ -35,7 +60,7 @@ export interface BankMinigameTargetInfo {
   policeBreach?: boolean;
   breachReason?: string;
   breachDelaySec?: number;
-  mode?: 'heist' | 'explore';
+  mode?: 'heist' | 'explore' | 'arena' | 'arena_npc';
   isOwnedHouse?: boolean;
   garageSlots?: number;
   hasGarage?: boolean;
@@ -46,6 +71,9 @@ interface BankHeistMinigameProps {
   target: BankMinigameTargetInfo;
   streetCash?: number;
   furnishings?: string[];
+  multiplayerArenaRoom?: RoomPublicState | null;
+  arenaNpcConfig?: ArenaNpcConfig | null;
+  onLeaveArenaRoom?: () => void;
   onBuyHouseItem?: (itemId: string, slotId?: string) => void;
   onOpenHomeGarageMod?: () => void;
   playerCarColor?: string;
@@ -82,6 +110,8 @@ interface SecurityBot {
   walkCycle: number;
   stairTimer: number;
   role: 'GUARD' | 'CAPTAIN' | 'POLICE';
+  respawnTimer?: number;
+  timeSinceHit?: number;
 }
 
 interface Bolt {
@@ -91,6 +121,8 @@ interface Bolt {
   vx: number;
   vy: number;
   fromPlayer: boolean;
+  ownerPeerId?: string;
+  color?: string;
   life: number;
 }
 
@@ -109,7 +141,32 @@ interface Spark {
 interface RuntimeVault extends VaultSpec {
   unlocked: boolean;
   looted: boolean;
+  claiming?: boolean;
+  lootedByName?: string | null;
   openProgress: number;
+}
+
+interface ArenaPeerRuntime {
+  playerId: string;
+  name: string;
+  color: string;
+  floor: HeistFloorId;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  aimAngle: number;
+  walkCycle: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  kills: number;
+  deaths: number;
+  lootCash: number;
+  hurtFlash: number;
+  respawnTimer: number;
+  timeSinceHit: number;
+  spawnShieldTimer: number;
 }
 
 const CANVAS_W = 800;
@@ -329,6 +386,9 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   target,
   streetCash = 0,
   furnishings = [],
+  multiplayerArenaRoom = null,
+  arenaNpcConfig = null,
+  onLeaveArenaRoom,
   onBuyHouseItem,
   onOpenHomeGarageMod,
   playerCarColor = '#ef4444',
@@ -341,14 +401,62 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   onAbort,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const callbacksRef = useRef({ onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod });
-  callbacksRef.current = { onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod };
+  const callbacksRef = useRef({ onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod, onLeaveArenaRoom });
+  callbacksRef.current = { onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod, onLeaveArenaRoom };
   const garageVisualStateRef = useRef({ playerCarColor, isPlayerCarParked, activeGarageCustomer });
   garageVisualStateRef.current = { playerCarColor, isPlayerCarParked, activeGarageCustomer };
   const garageHintTimerRef = useRef<number>(0);
   const garageHintTextRef = useRef<string>('');
 
   const isExploreMode = target.mode === 'explore';
+  const isOnlineArena = target.mode === 'arena' && Boolean(multiplayerArenaRoom?.heistArena);
+  const isNpcArena = target.mode === 'arena_npc' && Boolean(arenaNpcConfig);
+  const isArenaMode = isOnlineArena || isNpcArena;
+  const arenaRoomRef = useRef<RoomPublicState | null>(multiplayerArenaRoom);
+  arenaRoomRef.current = multiplayerArenaRoom;
+  const arenaNpcConfigRef = useRef<ArenaNpcConfig | null>(arenaNpcConfig);
+  arenaNpcConfigRef.current = arenaNpcConfig;
+  const [npcRoundSeed, setNpcRoundSeed] = useState<number>(1);
+  const arenaRoundNumber = isOnlineArena ? (multiplayerArenaRoom?.heistArena?.roundNumber ?? 1) : npcRoundSeed;
+  const localArenaId = isOnlineArena
+    ? (multiplayerService.getLocalPlayerId() || 'local')
+    : 'local_player';
+
+  const [arenaMatchResult, setArenaMatchResult] = useState<Omit<HeistMatchEndedEvent, 'room'> | null>(null);
+  const [arenaRankUpdate, setArenaRankUpdate] = useState<ArenaMatchRankUpdate | null>(null);
+  const recordedRankKeyRef = useRef<string | null>(null);
+  const botsDestroyedCountRef = useRef<number>(0);
+  const [activeNpcSkillLabel, setActiveNpcSkillLabel] = useState<string>(
+    () => getNpcSkillForRp(loadArenaRankProfile().rp).label
+  );
+  const [arenaFeed, setArenaFeed] = useState<string[]>([]);
+  const spectateIndexRef = useRef<number>(0);
+  const [spectateTargetName, setSpectateTargetName] = useState<string | null>(null);
+  const [arenaHud, setArenaHud] = useState<{
+    elapsedSec: number;
+    aliveCount: number;
+    totalPlayers: number;
+    localAlive: boolean;
+    localKills: number;
+    localDeaths: number;
+    localRespawnSec: number;
+    localLootCash: number;
+    standings: HeistStandingEntry[];
+  }>({
+    elapsedSec: 0,
+    aliveCount: isOnlineArena
+      ? (multiplayerArenaRoom?.players.length ?? 2)
+      : 1 + (arenaNpcConfig?.npcCount ?? 1),
+    totalPlayers: isOnlineArena
+      ? (multiplayerArenaRoom?.players.length ?? 2)
+      : 1 + (arenaNpcConfig?.npcCount ?? 1),
+    localAlive: true,
+    localKills: 0,
+    localDeaths: 0,
+    localRespawnSec: 0,
+    localLootCash: 0,
+    standings: [],
+  });
   const [activeMiniGame, setActiveMiniGame] = useState<InteriorMinigameKind | WorkplaceShiftKind | null>(null);
   const [activeStationLabel, setActiveStationLabel] = useState<string>('');
   const activeMiniGameRef = useRef<InteriorMinigameKind | WorkplaceShiftKind | null>(null);
@@ -402,7 +510,8 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   });
   const floorplanRef = useRef<BuildingFloorplan>(initialPlan);
 
-  const initialBotCount = isExploreMode ? 0 : getBotCountForPayout(target.payoutCash, initialPlan.botSpawns.length);
+  const initialBotCount =
+    isExploreMode || isArenaMode ? 0 : getBotCountForPayout(target.payoutCash, initialPlan.botSpawns.length);
   const initialBreachDelaySec =
     target.breachDelaySec ??
     (target.category === 'HOUSE' ? getHouseAlarmDelaySec(initialBotCount) : 2.5);
@@ -448,7 +557,9 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     })),
     collectedCash: 0,
     phase: 'playing',
-    bannerText: isExploreMode
+    bannerText: isArenaMode
+      ? '⚔️ COMBAT ARENA — ELIMINATE ALL RIVALS · HP REGENERATES!'
+      : isExploreMode
       ? target.isOwnedHouse
         ? `🏡 WELCOME HOME! EXPLORE FLOORS, CHILL ON THE SOFA, OR PLAY MINI-GAMES!`
         : `🚪 EXPLORING ${target.name.toUpperCase()} — CHAT WITH NPCS OR PLAY MINI-GAMES!`
@@ -458,13 +569,31 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       ? `MULTI-VAULT HEIST: CLEAR SECURITY BOTS ON EACH FLOOR TO UNLOCK THAT FLOOR'S VAULT!`
       : `DESTROY ALL ${initialBotCount} SECURITY BOTS TO UNLOCK THE ${initialPlan.theme.vaultLabel}`,
     regenActive: false,
-    policeBreachActive: !isExploreMode && Boolean(target.policeBreach),
-    breachSecondsLeft: !isExploreMode && target.policeBreach ? Math.ceil(initialBreachDelaySec) : null,
+    policeBreachActive: !isExploreMode && !isArenaMode && Boolean(target.policeBreach),
+    breachSecondsLeft: !isExploreMode && !isArenaMode && target.policeBreach ? Math.ceil(initialBreachDelaySec) : null,
     policeBreachCount: initialPlan.policeBreachCount,
     nearbyNpc: null,
     nearbyActivity: null,
     nearbyGarageBay: false,
   });
+
+  useEffect(() => {
+    if (!isArenaMode || !arenaMatchResult) return;
+    const key = `${isOnlineArena ? multiplayerArenaRoom?.code || 'online' : 'npc'}_${target.id}_${arenaMatchResult.roundNumber}`;
+    if (recordedRankKeyRef.current === key) return;
+    recordedRankKeyRef.current = key;
+    const myEntry = arenaMatchResult.standings.find((s) => s.playerId === localArenaId);
+    const update = recordArenaMatchResult({
+      placement: myEntry?.rank ?? arenaMatchResult.standings.length,
+      totalPlayers: Math.max(2, arenaMatchResult.standings.length),
+      kills: myEntry?.kills ?? arenaHud.localKills,
+      deaths: myEntry?.deaths ?? arenaHud.localDeaths,
+      botsDestroyed: botsDestroyedCountRef.current,
+      isOnline: isOnlineArena,
+      difficulty: arenaNpcConfigRef.current?.difficulty,
+    });
+    setArenaRankUpdate(update);
+  }, [arenaMatchResult, isArenaMode, isOnlineArena, target.id, localArenaId, multiplayerArenaRoom?.code]);
 
   const hasHomeGarage = Boolean(
     target.isOwnedHouse &&
@@ -518,70 +647,121 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     });
     floorplanRef.current = initialFloorplan;
 
-    // Ensure every vault floor gets at least 1 security bot when in Heist mode!
-    let selectedSpawns = isExploreMode ? [] : initialFloorplan.botSpawns;
-    if (!isExploreMode && selectedSpawns.length > 0) {
-      const desired = getBotCountForPayout(target.payoutCash, initialFloorplan.botSpawns.length);
-      if (initialFloorplan.vaults.length > 1) {
-        // Prioritize covering every vault floor first
-        const chosen: typeof selectedSpawns = [];
-        const usedIdx = new Set<number>();
-        for (const v of initialFloorplan.vaults) {
-          const idx = initialFloorplan.botSpawns.findIndex((b, i) => !usedIdx.has(i) && b.floor === v.floor);
-          if (idx !== -1) {
-            usedIdx.add(idx);
-            chosen.push(initialFloorplan.botSpawns[idx]);
-          }
-        }
-        for (let i = 0; i < initialFloorplan.botSpawns.length && chosen.length < desired; i++) {
-          if (!usedIdx.has(i)) {
-            usedIdx.add(i);
-            chosen.push(initialFloorplan.botSpawns[i]);
-          }
-        }
-        selectedSpawns = chosen;
-      } else {
-        selectedSpawns = initialFloorplan.botSpawns.slice(0, desired);
-      }
+    const arenaBotsEnabled = false;
+    const autoRankSkill = getNpcSkillForRp(loadArenaRankProfile().rp);
+    const cfgDifficulty = arenaNpcConfigRef.current?.difficulty || 'auto';
+    const npcSpeed =
+      cfgDifficulty === 'auto'
+        ? autoRankSkill.speed
+        : cfgDifficulty === 'legend'
+        ? 196
+        : cfgDifficulty === 'pro'
+        ? 168
+        : 142;
+    const npcShootDelay =
+      cfgDifficulty === 'auto'
+        ? autoRankSkill.shootDelay
+        : cfgDifficulty === 'legend'
+        ? 0.34
+        : cfgDifficulty === 'pro'
+        ? 0.50
+        : 0.72;
+    const npcAimSpread =
+      cfgDifficulty === 'auto'
+        ? autoRankSkill.aimSpread
+        : cfgDifficulty === 'legend'
+        ? 0.06
+        : cfgDifficulty === 'pro'
+        ? 0.14
+        : 0.24;
+    const npcBulletDamage =
+      cfgDifficulty === 'auto'
+        ? autoRankSkill.damage
+        : cfgDifficulty === 'legend'
+        ? 24
+        : cfgDifficulty === 'pro'
+        ? 18
+        : 14;
+    if (isNpcArena) {
+      setActiveNpcSkillLabel(
+        cfgDifficulty === 'auto' ? autoRankSkill.label : `${cfgDifficulty.toUpperCase()} AI`
+      );
     }
+    const selectedSpawns =
+      isExploreMode || isArenaMode
+        ? []
+        : selectHeistBotSpawns(initialFloorplan, target.payoutCash, !arenaBotsEnabled);
 
     const getFloorData = (fl: HeistFloorId): HeistFloorData =>
       floorplanRef.current.floorsById[fl] ||
       floorplanRef.current.floorsById[1] ||
       Object.values(floorplanRef.current.floorsById)[0]!;
 
-    const vaultStates: RuntimeVault[] = initialFloorplan.vaults.map((v) => ({
-      ...v,
-      unlocked: false,
-      looted: false,
-      openProgress: 0,
-    }));
+    const vaultStates: RuntimeVault[] = isArenaMode
+      ? []
+      : initialFloorplan.vaults.map((v) => ({
+          ...v,
+          unlocked: false,
+          looted: false,
+          claiming: false,
+          lootedByName: null,
+          openProgress: 0,
+        }));
 
-    const bots: SecurityBot[] = selectedSpawns.map((sp, idx) => ({
-      id: idx + 1,
-      floor: sp.floor,
-      x: sp.x,
-      y: sp.y,
-      vx: 0,
-      vy: 0,
-      hp: sp.role === 'CAPTAIN' ? 85 : 55,
-      maxHp: sp.role === 'CAPTAIN' ? 85 : 55,
-      alive: true,
-      facing: Math.PI / 2,
-      fireCooldown: 1.0 + (idx % 7) * 0.28,
-      patrolAnchorX: sp.x,
-      patrolAnchorY: sp.y,
-      patrolPhase: idx * 1.15,
-      hitFlash: 0,
-      walkCycle: idx * 0.8,
-      stairTimer: 0,
-      role: sp.role,
-    }));
+    const serverBots = isOnlineArena ? arenaRoomRef.current?.heistArena?.bots || [] : [];
+    const bots: SecurityBot[] = selectedSpawns.map((sp) => {
+      const sb = serverBots.find((x) => x.id === sp.id);
+      return {
+        id: sp.id,
+        floor: sp.floor,
+        x: sp.x,
+        y: sp.y,
+        vx: 0,
+        vy: 0,
+        hp: sp.role === 'CAPTAIN' ? 85 : 55,
+        maxHp: sp.role === 'CAPTAIN' ? 85 : 55,
+        alive: sb ? sb.alive : true,
+        facing: Math.PI / 2,
+        fireCooldown: 1.0 + (sp.id % 7) * 0.28,
+        patrolAnchorX: sp.x,
+        patrolAnchorY: sp.y,
+        patrolPhase: sp.id * 1.15,
+        hitFlash: 0,
+        walkCycle: sp.id * 0.8,
+        stairTimer: 0,
+        role: sp.role,
+        respawnTimer: 0,
+        timeSinceHit: 99,
+      };
+    });
+
+    botsDestroyedCountRef.current = 0;
+
+    const initialArenaPlayers = isOnlineArena ? (arenaRoomRef.current?.players || []) : [];
+    const localArenaPlayer = isOnlineArena
+      ? initialArenaPlayers.find((p) => p.id === localArenaId) || initialArenaPlayers[0]
+      : null;
+    const npcCfg = arenaNpcConfigRef.current;
+    const npcTotalCount = isNpcArena ? Math.max(1, Math.min(15, npcCfg?.npcCount ?? 1)) : 0;
+    const totalArenaEntrants = isOnlineArena
+      ? Math.max(2, initialArenaPlayers.length)
+      : isNpcArena
+      ? 1 + npcTotalCount
+      : 1;
+    const arenaStartPt = isOnlineArena
+      ? computeHeistArenaSpawnPoint(
+          initialFloorplan,
+          localArenaPlayer?.arenaSpawnSlot ?? 0,
+          totalArenaEntrants
+        )
+      : isNpcArena
+      ? computeHeistArenaSpawnPoint(initialFloorplan, 0, totalArenaEntrants)
+      : initialFloorplan.playerSpawn;
 
     const player = {
-      floor: initialFloorplan.playerSpawn.floor,
-      x: initialFloorplan.playerSpawn.x,
-      y: initialFloorplan.playerSpawn.y,
+      floor: arenaStartPt.floor,
+      x: arenaStartPt.x,
+      y: arenaStartPt.y,
       hp: 100,
       maxHp: 100,
       aimAngle: -Math.PI / 2,
@@ -589,13 +769,114 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       hurtFlash: 0,
       timeSinceHit: 99,
       walkCycle: 0,
-      speed: 215,
+      speed: 220,
       stairCooldown: 0,
+      alive: true,
+      color: localArenaPlayer?.arenaColor || '#22d3ee',
+      name: isOnlineArena ? (localArenaPlayer?.name || 'You') : (npcCfg?.playerName || 'You'),
+      kills: localArenaPlayer?.arenaKills ?? 0,
+      deaths: localArenaPlayer?.arenaDeaths ?? 0,
+      respawnTimer: 0,
+      spawnShieldTimer: isArenaMode ? 1.5 : 0,
     };
+
+    const arenaPeers = new Map<string, ArenaPeerRuntime>();
+    const arenaNpcBrains = new Map<
+      string,
+      {
+        fireCooldown: number;
+        stairCooldown: number;
+        patrolPhase: number;
+        wanderAngle: number;
+        wanderTimer: number;
+      }
+    >();
+    const NPC_ROBBER_NAMES = [
+      'Viper', 'Phantom', 'Kestrel', 'Rook', 'Jackal', 'Cobra', 'Mirage', 'Vector',
+      'Specter', 'Onyx', 'Falcon', 'Blitz', 'Sable', 'Talon', 'Cipher',
+    ];
+    const NPC_ROBBER_COLORS = [
+      '#facc15', '#fb7185', '#34d399', '#a78bfa', '#fb923c', '#f472b6', '#60a5fa', '#e879f9',
+      '#a3e635', '#f87171', '#2dd4bf', '#f59e0b', '#818cf8', '#38bdf8', '#fde047',
+    ];
+
+    if (isOnlineArena) {
+      setArenaMatchResult(null);
+      setArenaRankUpdate(null);
+      setArenaFeed([]);
+      setSpectateTargetName(null);
+      for (const rp of initialArenaPlayers) {
+        if (rp.id === localArenaId) continue;
+        const pSpawn = computeHeistArenaSpawnPoint(
+          initialFloorplan,
+          rp.arenaSpawnSlot ?? 1,
+          totalArenaEntrants
+        );
+        arenaPeers.set(rp.id, {
+          playerId: rp.id,
+          name: rp.name,
+          color: rp.arenaColor || rp.teamColor || '#facc15',
+          floor: rp.arenaFloor ?? pSpawn.floor,
+          x: rp.arenaX ?? pSpawn.x,
+          y: rp.arenaY ?? pSpawn.y,
+          targetX: rp.arenaX ?? pSpawn.x,
+          targetY: rp.arenaY ?? pSpawn.y,
+          aimAngle: rp.arenaAimAngle ?? -Math.PI / 2,
+          walkCycle: rp.arenaWalkCycle ?? 0,
+          hp: rp.arenaHp ?? 100,
+          maxHp: rp.arenaMaxHp ?? 100,
+          alive: rp.arenaAlive !== false,
+          kills: rp.arenaKills ?? 0,
+          deaths: rp.arenaDeaths ?? 0,
+          lootCash: rp.arenaLootCash ?? 0,
+          hurtFlash: 0,
+          respawnTimer: 0,
+          timeSinceHit: 99,
+          spawnShieldTimer: 1.5,
+        });
+      }
+    } else if (isNpcArena) {
+      setArenaMatchResult(null);
+      setArenaRankUpdate(null);
+      setArenaFeed([]);
+      setSpectateTargetName(null);
+      for (let i = 0; i < npcTotalCount; i++) {
+        const npcId = `npc_robber_${i + 1}`;
+        const nSpawn = computeHeistArenaSpawnPoint(initialFloorplan, i + 1, totalArenaEntrants);
+        arenaPeers.set(npcId, {
+          playerId: npcId,
+          name: `${NPC_ROBBER_NAMES[i % NPC_ROBBER_NAMES.length]} (Bot)`,
+          color: NPC_ROBBER_COLORS[i % NPC_ROBBER_COLORS.length],
+          floor: nSpawn.floor,
+          x: nSpawn.x,
+          y: nSpawn.y,
+          targetX: nSpawn.x,
+          targetY: nSpawn.y,
+          aimAngle: -Math.PI / 2,
+          walkCycle: i * 0.7,
+          hp: 100,
+          maxHp: 100,
+          alive: true,
+          kills: 0,
+          deaths: 0,
+          lootCash: 0,
+          hurtFlash: 0,
+          respawnTimer: 0,
+          timeSinceHit: 99,
+          spawnShieldTimer: 1.5,
+        });
+        arenaNpcBrains.set(npcId, {
+          fireCooldown: 0.7 + (i % 5) * 0.16,
+          stairCooldown: 0.6,
+          patrolPhase: i * 1.3,
+          wanderAngle: (i * 2.1) % (Math.PI * 2),
+          wanderTimer: 0.5,
+        });
+      }
+    }
 
     const keys = new Set<string>();
     const moveKeyStack: string[] = [];
-    let leftMouseDown = false;
     const bolts: Bolt[] = [];
     const sparks: Spark[] = [];
 
@@ -609,15 +890,17 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
 
     let phase: 'playing' | 'knockout' | 'capture' | 'won' = 'playing';
     let phaseTimer = 0;
-    let collectedCash = 0;
+    let collectedCash = localArenaPlayer?.arenaLootCash ?? 0;
     let lockedBounceFlash = 0;
     let floorTransitionFlash = 0;
     let screenShake = 0;
     let captureBotId: number | null = null;
+    let npcEliminatedEndTimer = 0;
     let animTime = 0;
     let callbackFired = false;
+    let arenaMatchEndedLocal = false;
 
-    const breachArmed = !isExploreMode && Boolean(target.policeBreach);
+    const breachArmed = !isExploreMode && !isArenaMode && Boolean(target.policeBreach);
     const breachDelaySec =
       target.breachDelaySec ??
       (target.category === 'HOUSE' ? getHouseAlarmDelaySec(selectedSpawns.length) : 2.5);
@@ -741,6 +1024,60 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     elevatorCancelRef.current = () => {
       player.stairCooldown = 0.85;
       setElevatorMenu(null);
+    };
+
+    const fireSingleShot = () => {
+      if (
+        phase !== 'playing' ||
+        isExploreMode ||
+        activeMiniGameRef.current ||
+        showFurnishShopRef.current ||
+        elevatorMenuRef.current ||
+        arenaMatchEndedLocal
+      ) {
+        return;
+      }
+      if (isArenaMode && !player.alive) return;
+      if (player.fireTimer > 0) return;
+
+      player.fireTimer = 0.14;
+      const speed = 540;
+      const muzzleX = player.x + Math.cos(player.aimAngle) * 18;
+      const muzzleY = player.y + Math.sin(player.aimAngle) * 18;
+      const vx = Math.cos(player.aimAngle) * speed;
+      const vy = Math.sin(player.aimAngle) * speed;
+      bolts.push({
+        floor: player.floor,
+        x: muzzleX,
+        y: muzzleY,
+        vx,
+        vy,
+        fromPlayer: true,
+        color: player.color,
+        life: 1.5,
+      });
+      if (isOnlineArena) {
+        multiplayerService.sendHeistShoot({
+          floor: player.floor,
+          x: muzzleX,
+          y: muzzleY,
+          vx,
+          vy,
+        });
+      }
+      playRetroTone(740, 260, 0.08, 'square', 0.06);
+    };
+
+    const getAliveFighterPositions = (excludeId?: string): Array<{ floor: number; x: number; y: number }> => {
+      const list: Array<{ floor: number; x: number; y: number }> = [];
+      if (excludeId !== localArenaId && player.alive) {
+        list.push({ floor: player.floor, x: player.x, y: player.y });
+      }
+      for (const peer of arenaPeers.values()) {
+        if (peer.playerId === excludeId || !peer.alive) continue;
+        list.push({ floor: peer.floor, x: peer.x, y: peer.y });
+      }
+      return list;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -867,27 +1204,39 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         callbacksRef.current.onOpenHomeGarageMod();
         return;
       }
+      if (isArenaMode && !player.alive && (k === 'KeyQ' || k === 'KeyE')) {
+        e.preventDefault();
+        e.stopPropagation();
+        spectateIndexRef.current += k === 'KeyQ' ? -1 : 1;
+        return;
+      }
       if (isExploreMode && (k === 'KeyE' || k === 'Space')) {
         e.preventDefault();
         e.stopPropagation();
         triggerInteractRef.current();
         return;
       }
+      if (k === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          fireSingleShot();
+        }
+        return;
+      }
       const dirAngle = getAngleForMoveKey(k);
-      if (dirAngle !== null || k === 'Space') {
+      if (dirAngle !== null) {
         e.preventDefault();
         e.stopPropagation();
         keys.add(k);
-        if (dirAngle !== null) {
-          const existingIdx = moveKeyStack.indexOf(k);
-          if (existingIdx === -1) {
-            moveKeyStack.push(k);
-            player.aimAngle = dirAngle;
-          } else if (!e.repeat && existingIdx !== moveKeyStack.length - 1) {
-            moveKeyStack.splice(existingIdx, 1);
-            moveKeyStack.push(k);
-            player.aimAngle = dirAngle;
-          }
+        const existingIdx = moveKeyStack.indexOf(k);
+        if (existingIdx === -1) {
+          moveKeyStack.push(k);
+          player.aimAngle = dirAngle;
+        } else if (!e.repeat && existingIdx !== moveKeyStack.length - 1) {
+          moveKeyStack.splice(existingIdx, 1);
+          moveKeyStack.push(k);
+          player.aimAngle = dirAngle;
         }
       }
     };
@@ -935,16 +1284,24 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             return;
           }
         }
-        leftMouseDown = true;
+        if (!isExploreMode) {
+          const rect = canvas.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const cam = lastCamRef.current;
+            const worldX = ((e.clientX - rect.left) / rect.width) * CANVAS_W + cam.x;
+            const worldY = ((e.clientY - rect.top) / rect.height) * CANVAS_H + cam.y;
+            if (Math.hypot(worldX - player.x, worldY - player.y) > 4) {
+              player.aimAngle = Math.atan2(worldY - player.y, worldX - player.x);
+            }
+          }
+          fireSingleShot();
+        }
       }
     };
-    const onMouseUp = (e: MouseEvent) => {
-      if (e.button === 0) leftMouseDown = false;
-    };
+    const onMouseUp = () => {};
     const onWindowBlur = () => {
       keys.clear();
       moveKeyStack.length = 0;
-      leftMouseDown = false;
     };
 
     window.addEventListener('keydown', onKeyDown, true);
@@ -958,6 +1315,237 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     let lastTs = performance.now();
     let hudSyncAccum = 0;
     let rafId = 0;
+
+    const pushArenaFeed = (line: string) => {
+      setArenaFeed((prev) => [line, ...prev].slice(0, 4));
+    };
+
+    const buildCurrentArenaStandings = (): HeistStandingEntry[] => {
+      return [
+        {
+          rank: 1,
+          playerId: localArenaId,
+          name: player.name,
+          color: player.color,
+          alive: player.alive,
+          hp: Math.max(0, Math.ceil(player.hp)),
+          kills: player.kills,
+          deaths: player.deaths,
+          lootCash: 0,
+          damageDealt: 0,
+        },
+        ...Array.from(arenaPeers.values()).map((p) => ({
+          rank: 1,
+          playerId: p.playerId,
+          name: p.name,
+          color: p.color,
+          alive: p.alive,
+          hp: Math.max(0, Math.ceil(p.hp)),
+          kills: p.kills,
+          deaths: p.deaths,
+          lootCash: 0,
+          damageDealt: 0,
+        })),
+      ]
+        .sort((a, b) => {
+          if (b.alive !== a.alive) {
+            return b.alive ? 1 : -1;
+          }
+          if (b.kills !== a.kills) return b.kills - a.kills;
+          if ((a.deaths ?? 0) !== (b.deaths ?? 0)) return (a.deaths ?? 0) - (b.deaths ?? 0);
+          return b.hp - a.hp;
+        })
+        .map((s, i) => ({ ...s, rank: i + 1 }));
+    };
+
+    const finishNpcArenaMatch = (winnerId: string, winnerName: string, winReason: string) => {
+      if (arenaMatchEndedLocal) return;
+      arenaMatchEndedLocal = true;
+      const standings = buildCurrentArenaStandings();
+      setArenaMatchResult({
+        roundNumber: arenaRoundNumber,
+        winnerId,
+        winnerName,
+        winReason,
+        standings,
+      });
+      playRetroTone(winnerId === localArenaId ? 523 : 240, winnerId === localArenaId ? 1318 : 110, 0.35, 'triangle', 0.1);
+    };
+
+    const arenaUnsubs: Array<() => void> = [];
+    if (isOnlineArena) {
+      arenaUnsubs.push(
+        multiplayerService.onHeistPeerState((peer) => {
+          const existing = arenaPeers.get(peer.playerId);
+          if (existing) {
+            existing.floor = peer.floor;
+            existing.targetX = peer.x;
+            existing.targetY = peer.y;
+            existing.aimAngle = peer.aimAngle;
+            existing.walkCycle = peer.walkCycle;
+            existing.hp = peer.hp;
+            existing.maxHp = peer.maxHp;
+            existing.alive = peer.alive;
+            existing.kills = peer.kills;
+            existing.lootCash = peer.lootCash;
+            existing.name = peer.name;
+            existing.color = peer.color;
+          } else {
+            arenaPeers.set(peer.playerId, {
+              playerId: peer.playerId,
+              name: peer.name,
+              color: peer.color,
+              floor: peer.floor,
+              x: peer.x,
+              y: peer.y,
+              targetX: peer.x,
+              targetY: peer.y,
+              aimAngle: peer.aimAngle,
+              walkCycle: peer.walkCycle,
+              hp: peer.hp,
+              maxHp: peer.maxHp,
+              alive: peer.alive,
+              kills: peer.kills,
+              deaths: 0,
+              lootCash: peer.lootCash,
+              hurtFlash: 0,
+              respawnTimer: 0,
+              timeSinceHit: 99,
+              spawnShieldTimer: 0,
+            });
+          }
+        }),
+        multiplayerService.onHeistPeerShoot((shot) => {
+          bolts.push({
+            floor: shot.floor,
+            x: shot.x,
+            y: shot.y,
+            vx: shot.vx,
+            vy: shot.vy,
+            fromPlayer: false,
+            ownerPeerId: shot.playerId,
+            color: shot.color,
+            life: 1.5,
+          });
+          if (shot.floor === player.floor) {
+            playRetroTone(620, 220, 0.06, 'square', 0.03);
+          }
+        }),
+        multiplayerService.onHeistPeerLeft((pid) => {
+          const leftPeer = arenaPeers.get(pid);
+          if (leftPeer) {
+            pushArenaFeed(`${leftPeer.name} left the arena`);
+          }
+          arenaPeers.delete(pid);
+        }),
+        multiplayerService.onHeistPlayerDamaged((ev) => {
+          const isRegenTick = ev.shooterId === 'regen';
+          if (ev.targetId === localArenaId) {
+            const wasLower = ev.hp > player.hp;
+            player.hp = ev.hp;
+            if (!isRegenTick && !wasLower) {
+              player.hurtFlash = 0.2;
+              player.timeSinceHit = 0;
+              screenShake = Math.max(screenShake, 8);
+              spawnSparks(player.floor, player.x, player.y, '#ef4444', 10, 140);
+              playRetroTone(200, 75, 0.14, 'sawtooth', 0.08);
+            }
+          } else {
+            const p = arenaPeers.get(ev.targetId);
+            if (p) {
+              const wasLower = ev.hp > p.hp;
+              p.hp = ev.hp;
+              if (!isRegenTick && !wasLower) {
+                p.hurtFlash = 0.16;
+              }
+            }
+          }
+        }),
+        multiplayerService.onHeistPlayerEliminated((ev) => {
+          if (ev.targetId === localArenaId) {
+            player.hp = 0;
+            player.alive = false;
+            player.deaths = ev.targetDeaths ?? player.deaths + 1;
+            player.respawnTimer = 0;
+            spawnSparks(player.floor, player.x, player.y, '#ef4444', 24, 210);
+            playRetroTone(360, 80, 0.4, 'sawtooth', 0.11);
+          } else {
+            const targetPeer = arenaPeers.get(ev.targetId);
+            if (targetPeer) {
+              targetPeer.hp = 0;
+              targetPeer.alive = false;
+              targetPeer.deaths = ev.targetDeaths ?? targetPeer.deaths + 1;
+              targetPeer.respawnTimer = 0;
+              spawnSparks(ev.floor, ev.x, ev.y, targetPeer.color, 22, 200);
+            }
+          }
+          if (ev.killerId === localArenaId) {
+            player.kills = ev.killerKills;
+            playRetroTone(580, 1120, 0.2, 'square', 0.09);
+          } else {
+            const kp = arenaPeers.get(ev.killerId);
+            if (kp) {
+              kp.kills = ev.killerKills;
+            }
+          }
+          pushArenaFeed(`${ev.killerName} KO'd ${ev.targetName}`);
+        }),
+        multiplayerService.onHeistPlayerRespawned((ev) => {
+          if (ev.playerId === localArenaId) {
+            const pt = computeSafeArenaRespawnPoint(
+              floorplanRef.current,
+              getAliveFighterPositions(localArenaId),
+              ev.spawnSlot
+            );
+            player.floor = pt.floor;
+            player.x = pt.x;
+            player.y = pt.y;
+            player.hp = ev.hp;
+            player.alive = true;
+            player.respawnTimer = 0;
+            player.timeSinceHit = 99;
+            player.spawnShieldTimer = 1.5;
+            spawnSparks(player.floor, player.x, player.y, '#22d3ee', 16, 150);
+            playRetroTone(520, 880, 0.14, 'triangle', 0.07);
+          } else {
+            const peer = arenaPeers.get(ev.playerId);
+            if (peer) {
+              peer.hp = ev.hp;
+              peer.alive = true;
+              peer.respawnTimer = 0;
+              peer.spawnShieldTimer = 1.5;
+            }
+          }
+        }),
+        multiplayerService.onHeistBotKilled((ev) => {
+          const bot = bots.find((b) => b.id === ev.botId);
+          if (bot && bot.alive) {
+            bot.alive = false;
+            bot.respawnTimer = 0;
+            spawnSparks(bot.floor, bot.x, bot.y, '#facc15', 16, 170);
+          }
+          if (ev.killerId === localArenaId) {
+            botsDestroyedCountRef.current += 1;
+          }
+        }),
+        multiplayerService.onHeistBotRespawned(() => {
+          // Bots stay dead permanently once destroyed
+        }),
+        multiplayerService.onHeistMatchEnded((ev) => {
+          arenaMatchEndedLocal = true;
+          setArenaMatchResult(ev);
+          playRetroTone(523, 1318, 0.35, 'triangle', 0.1);
+        })
+      );
+    }
+
+    const getSpectateTarget = (): ArenaPeerRuntime | null => {
+      if (!isArenaMode || player.alive) return null;
+      const alivePeers = Array.from(arenaPeers.values()).filter((p) => p.alive);
+      if (alivePeers.length === 0) return null;
+      const idx = ((spectateIndexRef.current % alivePeers.length) + alivePeers.length) % alivePeers.length;
+      return alivePeers[idx];
+    };
 
     const pushHud = (bannerOverride?: string) => {
       const floorplan = floorplanRef.current;
@@ -973,7 +1561,49 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         breachArmed && !breachTriggered ? Math.max(0, Math.ceil(breachDelaySec - animTime)) : null;
 
       let defaultBanner = '';
-      if (isExploreMode) {
+      if (isArenaMode) {
+        if (!player.alive) {
+          const spec = getSpectateTarget();
+          setSpectateTargetName(spec?.name || null);
+          if (isOnlineArena && spec) {
+            defaultBanner = `ELIMINATED · SPECTATING ${spec.name.toUpperCase()}`;
+          } else if (isOnlineArena) {
+            defaultBanner = 'ELIMINATED — FINALIZING STANDINGS...';
+          } else {
+            defaultBanner = 'ELIMINATED — FINALIZING STANDINGS...';
+          }
+        } else {
+          setSpectateTargetName(null);
+          const aliveRivals = Array.from(arenaPeers.values()).filter((p) => p.alive).length;
+          defaultBanner =
+            player.spawnShieldTimer > 0
+              ? `SPAWN SHIELD ACTIVE · READY TO ENGAGE (${aliveRivals} RIVAL${aliveRivals === 1 ? '' : 'S'} ALIVE)`
+              : `DEATHMATCH · ${aliveRivals} RIVAL${aliveRivals === 1 ? '' : 'S'} ALIVE · HP REGENERATES`;
+        }
+
+        let elapsedSec = 0;
+        if (isOnlineArena) {
+          const ha = arenaRoomRef.current?.heistArena;
+          const startedAt = ha?.matchStartedAt ?? Date.now();
+          elapsedSec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        } else {
+          elapsedSec = Math.max(0, Math.floor(animTime));
+        }
+
+        const standingsRaw = buildCurrentArenaStandings();
+
+        setArenaHud({
+          elapsedSec,
+          aliveCount: standingsRaw.filter((s) => s.alive).length,
+          totalPlayers: standingsRaw.length,
+          localAlive: player.alive,
+          localKills: player.kills,
+          localDeaths: player.deaths,
+          localRespawnSec: 0,
+          localLootCash: 0,
+          standings: standingsRaw,
+        });
+      } else if (isExploreMode) {
         if (garageHintTimerRef.current > 0 && garageHintTextRef.current) {
           defaultBanner = garageHintTextRef.current;
         } else if (nearbyActivityRef.current) {
@@ -1029,16 +1659,24 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         }
       }
 
-      const regenActive = !isExploreMode && phase === 'playing' && player.timeSinceHit >= 2.2 && player.hp < player.maxHp;
+      const activeSpec = isArenaMode && !player.alive ? getSpectateTarget() : null;
+      const hudFloor = activeSpec ? activeSpec.floor : player.floor;
+
+      const regenActive =
+        !isExploreMode &&
+        phase === 'playing' &&
+        player.alive &&
+        player.timeSinceHit >= (isArenaMode ? 2.5 : 2.2) &&
+        player.hp < player.maxHp;
       setHudState({
         hp: Math.max(0, Math.ceil(player.hp)),
         maxHp: player.maxHp,
         botsAlive: aliveCount,
         totalBots: bots.length + pendingPolice,
         botsByFloor,
-        currentFloor: player.floor,
+        currentFloor: hudFloor,
         availableFloors: floorplan.availableFloors,
-        floorName: getFloorData(player.floor).floorName,
+        floorName: getFloorData(hudFloor).floorName,
         archetypeLabel: floorplan.archetypeLabel,
         vaultSummaries: vaultStates.map((v) => ({
           id: v.id,
@@ -1261,11 +1899,11 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
 
       ctx.fillStyle = player.hurtFlash > 0 ? '#ef4444' : isExploreMode ? '#0f766e' : '#1e293b';
       ctx.fillRect(-9, -8, 18, 15);
-      ctx.strokeStyle = isExploreMode ? '#34d399' : '#22d3ee';
+      ctx.strokeStyle = isArenaMode ? player.color : isExploreMode ? '#34d399' : '#22d3ee';
       ctx.lineWidth = 2;
       ctx.strokeRect(-9, -8, 18, 15);
 
-      ctx.fillStyle = isExploreMode ? '#34d399' : '#eab308';
+      ctx.fillStyle = isArenaMode ? player.color : isExploreMode ? '#34d399' : '#eab308';
       ctx.fillRect(-6, -5, 5, 10);
 
       if (!isExploreMode) {
@@ -1273,15 +1911,101 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         ctx.rotate(player.aimAngle);
         ctx.fillStyle = '#cbd5e1';
         ctx.fillRect(4, -3, 14, 4);
-        ctx.fillStyle = '#22d3ee';
+        ctx.fillStyle = isArenaMode ? player.color : '#22d3ee';
         ctx.fillRect(15, -3, 4, 4);
         ctx.restore();
       }
 
       ctx.fillStyle = isExploreMode ? '#fed7aa' : '#111827';
       ctx.fillRect(-6, -17, 12, 11);
-      ctx.fillStyle = isExploreMode ? '#1e293b' : '#22d3ee';
+      ctx.fillStyle = isArenaMode ? player.color : isExploreMode ? '#1e293b' : '#22d3ee';
       ctx.fillRect(-5, isExploreMode ? -17 : -13, 10, 3);
+
+      if (isArenaMode) {
+        if (player.spawnShieldTimer > 0 && player.alive) {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, 20, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+        ctx.fillRect(-26, -34, 52, 12);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('YOU', 0, -25);
+      }
+
+      ctx.restore();
+    };
+
+    const drawRemoteRobberSprite = (peer: ArenaPeerRuntime) => {
+      ctx.save();
+      ctx.translate(Math.round(peer.x), Math.round(peer.y));
+
+      if (!peer.alive) {
+        ctx.restore();
+        return;
+      }
+
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath();
+      ctx.ellipse(0, 11, 12, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const stride = Math.sin(peer.walkCycle * 9) * 3;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-6, 5 + stride * 0.4, 5, 7);
+      ctx.fillRect(1, 5 - stride * 0.4, 5, 7);
+
+      ctx.fillStyle = peer.hurtFlash > 0 ? '#ffffff' : '#18181b';
+      ctx.fillRect(-9, -8, 18, 15);
+      ctx.strokeStyle = peer.color;
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(-9, -8, 18, 15);
+
+      ctx.fillStyle = peer.color;
+      ctx.fillRect(-6, -5, 6, 10);
+
+      ctx.save();
+      ctx.rotate(peer.aimAngle);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(4, -3, 14, 4);
+      ctx.fillStyle = peer.color;
+      ctx.fillRect(15, -3, 4, 4);
+      ctx.restore();
+
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(-6, -17, 12, 11);
+      ctx.fillStyle = peer.color;
+      ctx.fillRect(-5, -13, 10, 3);
+
+      if (peer.spawnShieldTimer > 0) {
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 19, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // HP bar + Name/KO tag
+      const bw = 30;
+      const hpRatio = Math.max(0, Math.min(1, peer.hp / Math.max(1, peer.maxHp)));
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(-bw / 2, -26, bw, 4);
+      ctx.fillStyle = hpRatio > 0.5 ? '#10b981' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
+      ctx.fillRect(-bw / 2, -26, bw * hpRatio, 4);
+
+      const cleanName = peer.name.replace(' (Bot)', '').slice(0, 10);
+      const label = `${cleanName} · ${peer.kills}KO`;
+      const tagW = Math.max(46, label.length * 6 + 10);
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+      ctx.fillRect(-tagW / 2, -40, tagW, 12);
+      ctx.fillStyle = peer.color;
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, 0, -31);
 
       ctx.restore();
     };
@@ -1576,13 +2300,67 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       if (floorTransitionFlash > 0) floorTransitionFlash = Math.max(0, floorTransitionFlash - dt * 2.5);
       if (player.hurtFlash > 0) player.hurtFlash = Math.max(0, player.hurtFlash - dt);
       if (player.stairCooldown > 0) player.stairCooldown = Math.max(0, player.stairCooldown - dt);
-      if (phase === 'playing' && !isExploreMode) {
+      if (player.spawnShieldTimer > 0) player.spawnShieldTimer = Math.max(0, player.spawnShieldTimer - dt);
+      if (phase === 'playing' && !isExploreMode && !isOnlineArena && player.alive) {
         player.timeSinceHit += dt;
-        if (player.timeSinceHit >= 2.2 && player.hp < player.maxHp) {
-          player.hp = Math.min(player.maxHp, player.hp + 11 * dt);
+        const regenDelay = isArenaMode ? 2.5 : 2.2;
+        if (player.timeSinceHit >= regenDelay && player.hp < player.maxHp) {
+          player.hp = Math.min(player.maxHp, player.hp + (isArenaMode ? 12 : 11) * dt);
         }
       }
       if (breachAlertFlash > 0) breachAlertFlash = Math.max(0, breachAlertFlash - dt);
+
+      if (isOnlineArena && !player.alive && !arenaMatchEndedLocal) {
+        player.respawnTimer = Math.max(0, player.respawnTimer - dt);
+      }
+
+      // Smoothly interpolate remote online peers (or decay hurt flash + regen/respawn for NPC rivals)
+      if (isOnlineArena) {
+        const lerpAlpha = 1 - Math.exp(-dt * 18);
+        for (const peer of arenaPeers.values()) {
+          if (peer.hurtFlash > 0) peer.hurtFlash = Math.max(0, peer.hurtFlash - dt);
+          if (peer.spawnShieldTimer > 0) peer.spawnShieldTimer = Math.max(0, peer.spawnShieldTimer - dt);
+          const dist = Math.hypot(peer.targetX - peer.x, peer.targetY - peer.y);
+          if (dist > 180) {
+            peer.x = peer.targetX;
+            peer.y = peer.targetY;
+          } else {
+            peer.x += (peer.targetX - peer.x) * lerpAlpha;
+            peer.y += (peer.targetY - peer.y) * lerpAlpha;
+          }
+        }
+      } else if (isNpcArena && !arenaMatchEndedLocal) {
+        for (const peer of arenaPeers.values()) {
+          if (peer.hurtFlash > 0) peer.hurtFlash = Math.max(0, peer.hurtFlash - dt);
+          if (peer.spawnShieldTimer > 0) peer.spawnShieldTimer = Math.max(0, peer.spawnShieldTimer - dt);
+          if (peer.alive) {
+            peer.timeSinceHit += dt;
+            if (peer.timeSinceHit >= 2.5 && peer.hp < peer.maxHp) {
+              peer.hp = Math.min(peer.maxHp, peer.hp + 12 * dt);
+            }
+          }
+        }
+        const aliveRivalNpcs = Array.from(arenaPeers.values()).filter((p) => p.alive);
+        if (!player.alive) {
+          npcEliminatedEndTimer -= dt;
+          if (npcEliminatedEndTimer <= 0) {
+            const sorted = buildCurrentArenaStandings();
+            const top = sorted[0];
+            const myPlace = sorted.find((s) => s.playerId === localArenaId)?.rank ?? sorted.length;
+            finishNpcArenaMatch(
+              top?.playerId || localArenaId,
+              top?.name || 'Survivor',
+              `Eliminated — Finished #${myPlace} of ${sorted.length}`
+            );
+          }
+        } else if (aliveRivalNpcs.length === 0) {
+          finishNpcArenaMatch(
+            localArenaId,
+            player.name,
+            'Last Fighter Standing — All Rivals Eliminated'
+          );
+        }
+      }
 
       // Police Door Breach Sequence (Heist Mode Only)
       if (!isExploreMode && phase === 'playing' && breachArmed) {
@@ -1637,7 +2415,13 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       }
 
       // 1. Update Simulation
-      if (phase === 'playing' && !activeMiniGameRef.current && !showFurnishShopRef.current && !elevatorMenuRef.current) {
+      const canControlLocal =
+        phase === 'playing' &&
+        !activeMiniGameRef.current &&
+        !showFurnishShopRef.current &&
+        !elevatorMenuRef.current &&
+        (!isArenaMode || (player.alive && !arenaMatchEndedLocal));
+      if (canControlLocal) {
         const curFloorData = getFloorData(player.floor);
 
         let moveX = 0;
@@ -1702,7 +2486,6 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
               enteredElevator = true;
               keys.clear();
               moveKeyStack.length = 0;
-              leftMouseDown = false;
               playRetroTone(520, 740, 0.12, 'triangle', 0.06);
               const floorNames: Record<number, string> = {};
               for (const f of floorplan.availableFloors) {
@@ -1813,28 +2596,203 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             callbacksRef.current.onAbort();
           }
         } else {
-          // Heist Mode: Shoot EMP stun-bolts
+          // Heist / Arena Mode: single-shot cooldown only (holding Space/Mouse does NOT rapid-fire)
           player.fireTimer = Math.max(0, player.fireTimer - dt);
-          if ((leftMouseDown || keys.has('Space')) && player.fireTimer <= 0) {
-            player.fireTimer = 0.16;
-            const speed = 540;
-            const muzzleX = player.x + Math.cos(player.aimAngle) * 18;
-            const muzzleY = player.y + Math.sin(player.aimAngle) * 18;
-            bolts.push({
+
+          if (isOnlineArena) {
+            multiplayerService.sendHeistPlayerState({
               floor: player.floor,
-              x: muzzleX,
-              y: muzzleY,
-              vx: Math.cos(player.aimAngle) * speed,
-              vy: Math.sin(player.aimAngle) * speed,
-              fromPlayer: true,
-              life: 1.5,
+              x: player.x,
+              y: player.y,
+              aimAngle: player.aimAngle,
+              walkCycle: player.walkCycle,
             });
-            playRetroTone(740, 260, 0.08, 'square', 0.06);
+          }
+        }
+      }
+
+      if (phase === 'playing' && !isExploreMode && !arenaMatchEndedLocal) {
+          // Autonomous AI Rival NPCs (Free-For-All vs NPCs · No Time Limit · Last Survivor Wins)
+          if (isNpcArena && !arenaMatchEndedLocal) {
+
+            for (const npc of arenaPeers.values()) {
+              if (!npc.alive) continue;
+              const brain = arenaNpcBrains.get(npc.playerId);
+              if (!brain) continue;
+
+              brain.fireCooldown = Math.max(0, brain.fireCooldown - dt);
+              brain.stairCooldown = Math.max(0, brain.stairCooldown - dt);
+              brain.patrolPhase += dt * 1.4;
+              brain.wanderTimer -= dt;
+              if (brain.wanderTimer <= 0) {
+                brain.wanderTimer = 1.2 + Math.random() * 1.2;
+                brain.wanderAngle = Math.random() * Math.PI * 2;
+              }
+
+              const npcFloorData = getFloorData(npc.floor);
+              const lockedDoorsNpc = vaultStates
+                .filter((v) => v.floor === npc.floor && !v.unlocked)
+                .map((v) => v.doorRect);
+
+              // Find nearest rival robber (player or other NPC) on same floor
+              let combatTarget: { x: number; y: number; dist: number; isBot: boolean } | null = null;
+              if (player.alive && player.floor === npc.floor) {
+                const dp = Math.hypot(player.x - npc.x, player.y - npc.y);
+                if (hasLineOfSight(npc.x, npc.y, player.x, player.y, npcFloorData.obstacles, lockedDoorsNpc)) {
+                  combatTarget = { x: player.x, y: player.y, dist: dp, isBot: false };
+                }
+              }
+              for (const other of arenaPeers.values()) {
+                if (!other.alive || other.playerId === npc.playerId || other.floor !== npc.floor) continue;
+                const dOther = Math.hypot(other.x - npc.x, other.y - npc.y);
+                if (
+                  (!combatTarget || dOther < combatTarget.dist) &&
+                  hasLineOfSight(npc.x, npc.y, other.x, other.y, npcFloorData.obstacles, lockedDoorsNpc)
+                ) {
+                  combatTarget = { x: other.x, y: other.y, dist: dOther, isBot: false };
+                }
+              }
+              // Otherwise shoot alive Security Bots on this floor to unlock vaults
+              if (!combatTarget) {
+                let bestBotD = Infinity;
+                for (const sb of bots) {
+                  if (!sb.alive || sb.floor !== npc.floor) continue;
+                  const db = Math.hypot(sb.x - npc.x, sb.y - npc.y);
+                  if (
+                    db < bestBotD &&
+                    hasLineOfSight(npc.x, npc.y, sb.x, sb.y, npcFloorData.obstacles, lockedDoorsNpc)
+                  ) {
+                    bestBotD = db;
+                    combatTarget = { x: sb.x, y: sb.y, dist: db, isBot: true };
+                  }
+                }
+              }
+
+              let goalX = npc.x + Math.cos(brain.wanderAngle) * 110;
+              let goalY = npc.y + Math.sin(brain.wanderAngle) * 110;
+
+              if (combatTarget) {
+                const dxT = combatTarget.x - npc.x;
+                const dyT = combatTarget.y - npc.y;
+                npc.aimAngle = Math.atan2(dyT, dxT);
+                if (combatTarget.dist > 175) {
+                  goalX = combatTarget.x;
+                  goalY = combatTarget.y;
+                } else if (combatTarget.dist < 95) {
+                  goalX = npc.x - dxT * 0.6;
+                  goalY = npc.y - dyT * 0.6;
+                } else {
+                  const strafeSign = Math.sin(brain.patrolPhase) >= 0 ? 1 : -1;
+                  goalX = npc.x - dyT * 0.45 * strafeSign;
+                  goalY = npc.y + dxT * 0.45 * strafeSign;
+                }
+              } else {
+                // Hunt nearest alive rival (NPC or Player) on current floor; if none, seek Arena robot or floor stairs
+                const sameFloorRivals: Array<{ x: number; y: number; dist: number }> = [];
+                if (player.alive && player.floor === npc.floor) {
+                  sameFloorRivals.push({
+                    x: player.x,
+                    y: player.y,
+                    dist: Math.hypot(player.x - npc.x, player.y - npc.y),
+                  });
+                }
+                for (const other of arenaPeers.values()) {
+                  if (!other.alive || other.playerId === npc.playerId || other.floor !== npc.floor) continue;
+                  sameFloorRivals.push({
+                    x: other.x,
+                    y: other.y,
+                    dist: Math.hypot(other.x - npc.x, other.y - npc.y),
+                  });
+                }
+                sameFloorRivals.sort((a, b) => a.dist - b.dist);
+
+                if (sameFloorRivals.length > 0) {
+                  const chosen = sameFloorRivals[0];
+                  const hop = findNextWaypointToward(npc.x, npc.y, chosen.x, chosen.y, npcFloorData, lockedDoorsNpc);
+                  goalX = hop.x;
+                  goalY = hop.y;
+                } else {
+                  const sameFloorBot = bots.find((b) => b.alive && b.floor === npc.floor);
+                  if (sameFloorBot) {
+                    const hop = findNextWaypointToward(npc.x, npc.y, sameFloorBot.x, sameFloorBot.y, npcFloorData, lockedDoorsNpc);
+                    goalX = hop.x;
+                    goalY = hop.y;
+                  } else if (npcFloorData.stairs.length > 0 && brain.stairCooldown <= 0) {
+                    const st = npcFloorData.stairs[0];
+                    const hop = findNextWaypointToward(npc.x, npc.y, st.x + st.w * 0.5, st.y + st.h * 0.5, npcFloorData, lockedDoorsNpc);
+                    goalX = hop.x;
+                    goalY = hop.y;
+                  }
+                }
+              }
+
+              const ndx = goalX - npc.x;
+              const ndy = goalY - npc.y;
+              const nDist = Math.hypot(ndx, ndy);
+              if (nDist > 4) {
+                npc.x += (ndx / nDist) * npcSpeed * dt;
+                npc.y += (ndy / nDist) * npcSpeed * dt;
+                npc.walkCycle += dt;
+                if (!combatTarget) {
+                  npc.aimAngle = Math.atan2(ndy, ndx);
+                }
+              }
+
+              npc.x = Math.max(24 + PLAYER_RADIUS, Math.min(worldW - 24 - PLAYER_RADIUS, npc.x));
+              npc.y = Math.max(20 + PLAYER_RADIUS, Math.min(worldH - 22 - PLAYER_RADIUS, npc.y));
+              for (const obs of npcFloorData.obstacles) {
+                const res = resolveCircleRect(npc.x, npc.y, PLAYER_RADIUS, obs);
+                npc.x = res.x;
+                npc.y = res.y;
+              }
+
+              // Staircase transitions for NPC
+              if (brain.stairCooldown <= 0 && !combatTarget) {
+                for (const st of npcFloorData.stairs) {
+                  if (npc.x >= st.x && npc.x <= st.x + st.w && npc.y >= st.y && npc.y <= st.y + st.h) {
+                    npc.floor = st.targetFloor;
+                    npc.x = st.exitX;
+                    npc.y = st.exitY;
+                    brain.stairCooldown = 3.2;
+                    break;
+                  }
+                }
+              }
+
+              // Fire EMP bolt if target in line of sight
+              if (combatTarget && combatTarget.dist < 430 && brain.fireCooldown <= 0) {
+                brain.fireCooldown = npcShootDelay * (0.85 + Math.random() * 0.35);
+                const shotAng = Math.atan2(combatTarget.y - npc.y, combatTarget.x - npc.x) + (Math.random() - 0.5) * npcAimSpread;
+                const boltSpeed = 480;
+                bolts.push({
+                  floor: npc.floor,
+                  x: npc.x + Math.cos(shotAng) * 18,
+                  y: npc.y + Math.sin(shotAng) * 18,
+                  vx: Math.cos(shotAng) * boltSpeed,
+                  vy: Math.sin(shotAng) * boltSpeed,
+                  fromPlayer: false,
+                  ownerPeerId: npc.playerId,
+                  color: npc.color,
+                  life: 1.5,
+                });
+                if (npc.floor === player.floor) {
+                  playRetroTone(560, 210, 0.06, 'square', 0.025);
+                }
+              }
+            }
           }
 
-          // Update Security Bots & Breaching Police Officers AI across B1 / 1F / 2F
+          // Update Security Bots & Arena Bots (Regenerate HP out of combat, stay dead permanently when killed)
           for (const bot of bots) {
-            if (!bot.alive) continue;
+            if (!bot.alive) {
+              continue;
+            }
+            if (isArenaMode) {
+              bot.timeSinceHit = (bot.timeSinceHit ?? 99) + dt;
+              if (bot.timeSinceHit >= 2.5 && bot.hp < bot.maxHp) {
+                bot.hp = Math.min(bot.maxHp, bot.hp + 10 * dt);
+              }
+            }
             if (bot.hitFlash > 0) bot.hitFlash = Math.max(0, bot.hitFlash - dt);
             if (bot.stairTimer > 0) bot.stairTimer = Math.max(0, bot.stairTimer - dt);
 
@@ -1842,13 +2800,29 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             const lockedDoorsForFloor = vaultStates
               .filter((v) => v.floor === bot.floor && !v.unlocked)
               .map((v) => v.doorRect);
-            const sameFloor = bot.floor === player.floor;
-            const dxP = player.x - bot.x;
-            const dyP = player.y - bot.y;
+            // In Arena mode, target nearest alive player on the same floor
+            let targetX = player.x;
+            let targetY = player.y;
+            let sameFloor = bot.floor === player.floor && player.alive;
+            if (isArenaMode) {
+              let bestDist = sameFloor ? Math.hypot(player.x - bot.x, player.y - bot.y) : Infinity;
+              for (const peer of arenaPeers.values()) {
+                if (!peer.alive || peer.floor !== bot.floor) continue;
+                const pd = Math.hypot(peer.x - bot.x, peer.y - bot.y);
+                if (pd < bestDist) {
+                  bestDist = pd;
+                  targetX = peer.x;
+                  targetY = peer.y;
+                  sameFloor = true;
+                }
+              }
+            }
+            const dxP = targetX - bot.x;
+            const dyP = targetY - bot.y;
             const distP = Math.hypot(dxP, dyP);
             const seePlayer =
               sameFloor &&
-              hasLineOfSight(bot.x, bot.y, player.x, player.y, botFloorData.obstacles, lockedDoorsForFloor);
+              hasLineOfSight(bot.x, bot.y, targetX, targetY, botFloorData.obstacles, lockedDoorsForFloor);
 
             bot.patrolPhase += dt * (bot.role === 'POLICE' ? 1.8 : bot.role === 'CAPTAIN' ? 1.45 : 1.1);
             let goalX = bot.patrolAnchorX + Math.sin(bot.patrolPhase) * 38;
@@ -1921,8 +2895,8 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             } else if (sameFloor && seePlayer && distP < 430) {
               bot.facing = Math.atan2(dyP, dxP);
               if (distP > (bot.role === 'POLICE' ? 135 : 195)) {
-                goalX = player.x;
-                goalY = player.y;
+                goalX = targetX;
+                goalY = targetY;
               } else if (distP < 95) {
                 goalX = bot.x - dxP * 0.5;
                 goalY = bot.y - dyP * 0.5;
@@ -2024,7 +2998,9 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                   26,
                   200
                 );
-                pushHud(`🔓 ${formatFloorTag(v.floor)} SECURITY CLEARED — ${v.label} UNLOCKED!`);
+                if (!isArenaMode) {
+                  pushHud(`🔓 ${formatFloorTag(v.floor)} SECURITY CLEARED — ${v.label} UNLOCKED!`);
+                }
               }
             }
           }
@@ -2063,42 +3039,202 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             }
 
             if (!remove && b.fromPlayer) {
-              for (const bot of bots) {
-                if (!bot.alive || bot.floor !== b.floor) continue;
-                if (Math.hypot(b.x - bot.x, b.y - bot.y) <= BOT_RADIUS + 4) {
-                  bot.hp -= 25;
-                  bot.hitFlash = 0.12;
-                  remove = true;
-                  spawnSparks(b.floor, b.x, b.y, '#38bdf8', 7, 130);
-                  playRetroTone(520, 310, 0.06, 'square', 0.05);
-                  if (bot.hp <= 0) {
-                    bot.alive = false;
-                    screenShake = Math.max(screenShake, 5);
-                    spawnSparks(b.floor, bot.x, bot.y, '#facc15', 18, 190);
-                    spawnSparks(b.floor, bot.x, bot.y, '#38bdf8', 10, 140);
-                    playRetroTone(220, 65, 0.22, 'sawtooth', 0.09);
-                    pushHud();
+              // Check PvP hit on alive remote players / NPC rivals in Combat Arena
+              if (isOnlineArena) {
+                for (const peer of arenaPeers.values()) {
+                  if (!peer.alive || peer.floor !== b.floor) continue;
+                  if (peer.spawnShieldTimer > 0) continue;
+                  if (Math.hypot(b.x - peer.x, b.y - peer.y) <= PLAYER_RADIUS + 4) {
+                    peer.hurtFlash = 0.14;
+                    remove = true;
+                    spawnSparks(b.floor, b.x, b.y, peer.color, 10, 150);
+                    playRetroTone(560, 320, 0.07, 'square', 0.06);
+                    multiplayerService.sendHeistHitPlayer(peer.playerId, 25);
+                    break;
                   }
-                  break;
+                }
+              } else if (isNpcArena) {
+                for (const peer of arenaPeers.values()) {
+                  if (!peer.alive || peer.floor !== b.floor) continue;
+                  if (peer.spawnShieldTimer > 0) continue;
+                  if (Math.hypot(b.x - peer.x, b.y - peer.y) <= PLAYER_RADIUS + 4) {
+                    peer.hp = Math.max(0, peer.hp - 25);
+                    peer.hurtFlash = 0.16;
+                    peer.timeSinceHit = 0;
+                    remove = true;
+                    spawnSparks(b.floor, b.x, b.y, peer.color, 10, 150);
+                    playRetroTone(560, 320, 0.07, 'square', 0.06);
+                    if (peer.hp <= 0) {
+                      peer.alive = false;
+                      peer.deaths += 1;
+                      peer.respawnTimer = 0;
+                      player.kills += 1;
+                      spawnSparks(b.floor, peer.x, peer.y, peer.color, 22, 200);
+                      playRetroTone(580, 1120, 0.2, 'square', 0.09);
+                      pushArenaFeed(`${player.name} eliminated ${peer.name.replace(' (Bot)', '')}`);
+                    }
+                    break;
+                  }
                 }
               }
-            } else if (!remove && !b.fromPlayer && b.floor === player.floor) {
-              if (Math.hypot(b.x - player.x, b.y - player.y) <= PLAYER_RADIUS + 3) {
-                player.hp = Math.max(0, player.hp - 20);
-                player.hurtFlash = 0.16;
+              if (!remove) {
+                for (const bot of bots) {
+                  if (!bot.alive || bot.floor !== b.floor) continue;
+                  if (Math.hypot(b.x - bot.x, b.y - bot.y) <= BOT_RADIUS + 4) {
+                    bot.hp -= 25;
+                    bot.hitFlash = 0.12;
+                    bot.timeSinceHit = 0;
+                    remove = true;
+                    spawnSparks(b.floor, b.x, b.y, '#38bdf8', 7, 130);
+                    playRetroTone(520, 310, 0.06, 'square', 0.05);
+                    if (bot.hp <= 0) {
+                      bot.alive = false;
+                      bot.respawnTimer = 0;
+                      screenShake = Math.max(screenShake, 5);
+                      spawnSparks(b.floor, bot.x, bot.y, '#facc15', 18, 190);
+                      spawnSparks(b.floor, bot.x, bot.y, '#38bdf8', 10, 140);
+                      playRetroTone(220, 65, 0.22, 'sawtooth', 0.09);
+                      if (isOnlineArena) {
+                        multiplayerService.sendHeistBotKill(bot.id);
+                      } else if (isNpcArena) {
+                        botsDestroyedCountRef.current += 1;
+                      }
+                      pushHud();
+                    }
+                    break;
+                  }
+                }
+              }
+            } else if (!remove && !b.fromPlayer && b.ownerPeerId && isNpcArena) {
+              // NPC bolt hitting player, other NPC rivals (FFA!), or Arena Bots
+              const shooterNpc = arenaPeers.get(b.ownerPeerId);
+              if (player.alive && player.spawnShieldTimer <= 0 && b.floor === player.floor && Math.hypot(b.x - player.x, b.y - player.y) <= PLAYER_RADIUS + 4) {
+                player.hp = Math.max(0, player.hp - npcBulletDamage);
+                player.hurtFlash = 0.18;
                 player.timeSinceHit = 0;
                 screenShake = Math.max(screenShake, 7);
                 remove = true;
-                spawnSparks(b.floor, b.x, b.y, '#ef4444', 9, 135);
-                playRetroTone(190, 80, 0.14, 'sawtooth', 0.08);
-                pushHud();
-
+                spawnSparks(b.floor, b.x, b.y, '#ef4444', 10, 140);
+                playRetroTone(200, 75, 0.14, 'sawtooth', 0.08);
                 if (player.hp <= 0) {
-                  phase = 'knockout';
-                  phaseTimer = 0;
-                  bolts.length = 0;
-                  playRetroTone(420, 110, 0.45, 'triangle', 0.11);
-                  pushHud('💫 KNOCKED OUT BY SECURITY!');
+                  player.alive = false;
+                  player.deaths += 1;
+                  player.respawnTimer = 0;
+                  npcEliminatedEndTimer = 1.0;
+                  if (shooterNpc) {
+                    shooterNpc.kills += 1;
+                    pushArenaFeed(`${shooterNpc.name.replace(' (Bot)', '')} eliminated ${player.name}`);
+                  }
+                  spawnSparks(b.floor, player.x, player.y, '#ef4444', 24, 210);
+                  playRetroTone(360, 80, 0.4, 'sawtooth', 0.11);
+                }
+                pushHud();
+              }
+              if (!remove) {
+                for (const peer of arenaPeers.values()) {
+                  if (!peer.alive || peer.spawnShieldTimer > 0 || peer.playerId === b.ownerPeerId || peer.floor !== b.floor) continue;
+                  if (Math.hypot(b.x - peer.x, b.y - peer.y) <= PLAYER_RADIUS + 4) {
+                    peer.hp = Math.max(0, peer.hp - 22);
+                    peer.hurtFlash = 0.14;
+                    peer.timeSinceHit = 0;
+                    remove = true;
+                    spawnSparks(b.floor, b.x, b.y, peer.color, 9, 130);
+                    if (peer.hp <= 0) {
+                      peer.alive = false;
+                      peer.deaths += 1;
+                      peer.respawnTimer = 0;
+                      if (shooterNpc) {
+                        shooterNpc.kills += 1;
+                        pushArenaFeed(`${shooterNpc.name.replace(' (Bot)', '')} eliminated ${peer.name.replace(' (Bot)', '')}`);
+                      }
+                      spawnSparks(b.floor, peer.x, peer.y, peer.color, 20, 180);
+                    }
+                    break;
+                  }
+                }
+              }
+              if (!remove) {
+                for (const bot of bots) {
+                  if (!bot.alive || bot.floor !== b.floor) continue;
+                  if (Math.hypot(b.x - bot.x, b.y - bot.y) <= BOT_RADIUS + 4) {
+                    bot.hp -= 25;
+                    bot.hitFlash = 0.12;
+                    bot.timeSinceHit = 0;
+                    remove = true;
+                    spawnSparks(b.floor, b.x, b.y, '#38bdf8', 7, 130);
+                    if (bot.hp <= 0) {
+                      bot.alive = false;
+                      bot.respawnTimer = 0;
+                      spawnSparks(b.floor, bot.x, bot.y, '#facc15', 16, 170);
+                    }
+                    break;
+                  }
+                }
+              }
+            } else if (!remove && !b.fromPlayer && !b.ownerPeerId && b.floor === player.floor && player.alive && player.spawnShieldTimer <= 0) {
+              // Arena Robot / Security Bot bolts hit local player (and NPC rivals in NPC Arena)
+              if (Math.hypot(b.x - player.x, b.y - player.y) <= PLAYER_RADIUS + 3) {
+                if (isOnlineArena) {
+                  player.hp = Math.max(10, player.hp - 10);
+                  player.hurtFlash = 0.14;
+                  player.timeSinceHit = 0;
+                  screenShake = Math.max(screenShake, 5);
+                  remove = true;
+                  spawnSparks(b.floor, b.x, b.y, '#ef4444', 7, 120);
+                  playRetroTone(190, 80, 0.1, 'sawtooth', 0.06);
+                  pushHud();
+                } else if (isNpcArena) {
+                  player.hp = Math.max(0, player.hp - 12);
+                  player.hurtFlash = 0.14;
+                  player.timeSinceHit = 0;
+                  screenShake = Math.max(screenShake, 5);
+                  remove = true;
+                  spawnSparks(b.floor, b.x, b.y, '#ef4444', 7, 120);
+                  playRetroTone(190, 80, 0.1, 'sawtooth', 0.06);
+                  if (player.hp <= 0) {
+                    player.alive = false;
+                    player.deaths += 1;
+                    player.respawnTimer = 0;
+                    npcEliminatedEndTimer = 1.0;
+                    pushArenaFeed(`Arena Bot eliminated ${player.name}`);
+                  }
+                  pushHud();
+                } else {
+                  player.hp = Math.max(0, player.hp - 20);
+                  player.hurtFlash = 0.16;
+                  player.timeSinceHit = 0;
+                  screenShake = Math.max(screenShake, 7);
+                  remove = true;
+                  spawnSparks(b.floor, b.x, b.y, '#ef4444', 9, 135);
+                  playRetroTone(190, 80, 0.14, 'sawtooth', 0.08);
+                  pushHud();
+
+                  if (player.hp <= 0) {
+                    phase = 'knockout';
+                    phaseTimer = 0;
+                    bolts.length = 0;
+                    playRetroTone(420, 110, 0.45, 'triangle', 0.11);
+                    pushHud('💫 KNOCKED OUT BY SECURITY!');
+                    break;
+                  }
+                }
+              }
+            } else if (!remove && !b.fromPlayer && !b.ownerPeerId && isNpcArena) {
+              // Arena Robot bolts can also damage/eliminate NPC rivals
+              for (const peer of arenaPeers.values()) {
+                if (!peer.alive || peer.spawnShieldTimer > 0 || peer.floor !== b.floor) continue;
+                if (Math.hypot(b.x - peer.x, b.y - peer.y) <= PLAYER_RADIUS + 3) {
+                  peer.hp = Math.max(0, peer.hp - 12);
+                  peer.hurtFlash = 0.14;
+                  peer.timeSinceHit = 0;
+                  remove = true;
+                  spawnSparks(b.floor, b.x, b.y, peer.color, 7, 120);
+                  if (peer.hp <= 0) {
+                    peer.alive = false;
+                    peer.deaths += 1;
+                    peer.respawnTimer = 0;
+                    pushArenaFeed(`Arena Bot eliminated ${peer.name.replace(' (Bot)', '')}`);
+                  }
                   break;
                 }
               }
@@ -2107,47 +3243,48 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             if (remove) bolts.splice(i, 1);
           }
 
-          // Check Vault Loots
-          for (const v of vaultStates) {
-            if (v.unlocked) {
-              v.openProgress = Math.min(1, v.openProgress + dt * 2.2);
-              if (!v.looted && player.floor === v.floor) {
-                const distVault = Math.hypot(player.x - v.lootZone.x, player.y - v.lootZone.y);
-                if (distVault <= v.lootZone.radius) {
-                  v.looted = true;
-                  collectedCash += v.cashShare;
-                  spawnSparks(v.floor, v.lootZone.x, v.lootZone.y, '#facc15', 28, 210);
-                  playRetroTone(523, 1046, 0.25, 'square', 0.09);
-                  setTimeout(() => playRetroTone(784, 1568, 0.35, 'square', 0.09), 150);
+          // Check Vault Loots (Heist mode only — Arena mode has zero vaults)
+          if (!isArenaMode) {
+            for (const v of vaultStates) {
+              if (v.unlocked) {
+                v.openProgress = Math.min(1, v.openProgress + dt * 2.2);
+                if (!v.looted && !v.claiming && player.alive && player.floor === v.floor) {
+                  const distVault = Math.hypot(player.x - v.lootZone.x, player.y - v.lootZone.y);
+                  if (distVault <= v.lootZone.radius) {
+                    v.looted = true;
+                    collectedCash += v.cashShare;
+                    spawnSparks(v.floor, v.lootZone.x, v.lootZone.y, '#facc15', 28, 210);
+                    playRetroTone(523, 1046, 0.25, 'square', 0.09);
+                    setTimeout(() => playRetroTone(784, 1568, 0.35, 'square', 0.09), 150);
 
-                  if (vaultStates.every((vs) => vs.looted)) {
-                    phase = 'won';
-                    phaseTimer = 0;
-                    pushHud(`💰 ALL VAULTS CLEARED (+$${collectedCash.toLocaleString()})! LAUNCHING ★5 GETAWAY!`);
-                  } else {
-                    pushHud(
-                      `💰 +$${v.cashShare.toLocaleString()} GRABBED FROM ${v.label}! CLEAR OTHER FLOORS OR EXIT FRONT DOOR!`
-                    );
+                    if (vaultStates.every((vs) => vs.looted)) {
+                      phase = 'won';
+                      phaseTimer = 0;
+                      pushHud(`💰 ALL VAULTS CLEARED (+$${collectedCash.toLocaleString()})! LAUNCHING ★5 GETAWAY!`);
+                    } else {
+                      pushHud(
+                        `💰 +$${v.cashShare.toLocaleString()} GRABBED FROM ${v.label}! CLEAR OTHER FLOORS OR EXIT FRONT DOOR!`
+                      );
+                    }
                   }
                 }
               }
             }
-          }
 
-          // Allow early getaway through front entry door once at least 1 vault has been looted!
-          if (phase === 'playing' && collectedCash > 0 && player.floor === 1) {
-            const ed = floorplan.entryDoorRect;
-            if (
-              player.x >= ed.x + 8 &&
-              player.x <= ed.x + ed.w - 8 &&
-              player.y >= ed.y - 10
-            ) {
-              phase = 'won';
-              phaseTimer = 0;
-              pushHud(`🏃 ESCAPED WITH $${collectedCash.toLocaleString()} IN HAND!`);
+            // Allow getaway through front entry door once looted (Heist mode)
+            if (phase === 'playing' && player.alive && player.floor === 1) {
+              const ed = floorplan.entryDoorRect;
+              const inExitPad =
+                player.x >= ed.x + 8 &&
+                player.x <= ed.x + ed.w - 8 &&
+                player.y >= ed.y - 10;
+              if (inExitPad && collectedCash > 0) {
+                phase = 'won';
+                phaseTimer = 0;
+                pushHud(`🏃 ESCAPED WITH $${collectedCash.toLocaleString()} IN HAND!`);
+              }
             }
           }
-        }
       } else if (phase === 'knockout') {
         phaseTimer += dt;
         if (captureBotId === null) {
@@ -2221,11 +3358,16 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         pushHud();
       }
 
-      // 2. Render Current Floor (with Smooth Scrolling Camera for Large Multi-Wing Interiors)
-      const renderFloorData = getFloorData(player.floor);
+      // 2. Render Current Floor (or Spectated Robber Floor when knocked out in Arena)
+      const activeSpec = isArenaMode && !player.alive ? getSpectateTarget() : null;
+      const viewFloor = activeSpec ? activeSpec.floor : player.floor;
+      const viewFocusX = activeSpec ? activeSpec.x : player.x;
+      const viewFocusY = activeSpec ? activeSpec.y : player.y;
+
+      const renderFloorData = getFloorData(viewFloor);
       const { theme } = floorplan;
-      const camX = Math.max(0, Math.min(Math.max(0, worldW - CANVAS_W), player.x - CANVAS_W * 0.5));
-      const camY = Math.max(0, Math.min(Math.max(0, worldH - CANVAS_H), player.y - CANVAS_H * 0.5));
+      const camX = Math.max(0, Math.min(Math.max(0, worldW - CANVAS_W), viewFocusX - CANVAS_W * 0.5));
+      const camY = Math.max(0, Math.min(Math.max(0, worldH - CANVAS_H), viewFocusY - CANVAS_H * 0.5));
       lastCamRef.current = { x: camX, y: camY };
       lastDrawFloorRef.current = renderFloorData;
 
@@ -2276,7 +3418,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       ctx.clip();
 
       const ts = theme.tileSize;
-      const floorVaults = vaultStates.filter((v) => v.floor === player.floor);
+      const floorVaults = vaultStates.filter((v) => v.floor === viewFloor);
       const startTy = 16 + Math.floor(Math.max(0, camY - 16) / ts) * ts;
       const endTy = Math.min(worldH - 16, camY + CANVAS_H + ts);
       const startTx = 20 + Math.floor(Math.max(0, camX - 20) / ts) * ts;
@@ -2607,8 +3749,8 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       ctx.lineWidth = 3;
       ctx.strokeRect(2, 2, worldW - 4, worldH - 4);
 
-      // Front Entryway Door on Floor 1
-      if (player.floor === 1) {
+      // Front Entryway Door on Floor 1 (Non-Arena buildings only)
+      if (viewFloor === 1 && !isArenaMode) {
         const ed = floorplan.entryDoorRect;
         const doorHalfW = ed.w / 2;
         const hingeY = ed.y + 4;
@@ -2685,14 +3827,14 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         }
       }
 
-      // Draw Bots (Heist Mode)
+      // Draw Bots (Heist / Arena Mode)
       for (const bot of bots) {
-        if (!bot.alive && bot.floor === player.floor) {
+        if (!bot.alive && bot.floor === viewFloor) {
           drawRobotSprite(bot.x, bot.y, bot.facing, bot.walkCycle, bot.role, 0, false, false, animTime);
         }
       }
       for (const bot of bots) {
-        if (!bot.alive || bot.floor !== player.floor) continue;
+        if (!bot.alive || bot.floor !== viewFloor) continue;
         const isCapturing = phase === 'capture' && bot.id === captureBotId;
         drawRobotSprite(
           bot.x,
@@ -2713,13 +3855,24 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         ctx.fillRect(bot.x - bw / 2, bot.y - 29, bw * ratio, 4);
       }
 
-      drawPlayerSprite(animTime);
+      // Draw Remote Players (Robber Arena Mode)
+      if (isArenaMode) {
+        for (const peer of arenaPeers.values()) {
+          if (peer.floor === viewFloor) {
+            drawRemoteRobberSprite(peer);
+          }
+        }
+      }
+
+      if (!isArenaMode || (player.alive && viewFloor === player.floor)) {
+        drawPlayerSprite(animTime);
+      }
 
       for (const b of bolts) {
-        if (b.floor !== player.floor) continue;
-        ctx.fillStyle = b.fromPlayer ? '#22d3ee' : '#ef4444';
+        if (b.floor !== viewFloor) continue;
+        ctx.fillStyle = b.color || (b.fromPlayer ? '#22d3ee' : '#ef4444');
         ctx.beginPath();
-        ctx.arc(b.x, b.y, b.fromPlayer ? 4 : 4.5, 0, Math.PI * 2);
+        ctx.arc(b.x, b.y, b.fromPlayer || b.ownerPeerId ? 4.2 : 4.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
@@ -2728,18 +3881,18 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       }
 
       for (const s of sparks) {
-        if (s.floor !== player.floor) continue;
+        if (s.floor !== viewFloor) continue;
         ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
         ctx.fillStyle = s.color;
         ctx.fillRect(s.x - s.size / 2, s.y - s.size / 2, s.size, s.size);
       }
       ctx.globalAlpha = 1;
 
-      if (!isExploreMode && phase === 'playing') {
+      if (!isExploreMode && phase === 'playing' && (!isArenaMode || player.alive)) {
         const dirX = Math.cos(player.aimAngle);
         const dirY = Math.sin(player.aimAngle);
         ctx.save();
-        ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+        ctx.strokeStyle = isArenaMode ? player.color : 'rgba(34, 211, 238, 0.55)';
         ctx.lineWidth = 2;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -2752,7 +3905,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         const tipY = player.y + dirY * 46;
         ctx.translate(tipX, tipY);
         ctx.rotate(player.aimAngle);
-        ctx.fillStyle = '#22d3ee';
+        ctx.fillStyle = isArenaMode ? player.color : '#22d3ee';
         ctx.beginPath();
         ctx.moveTo(5, 0);
         ctx.lineTo(-3, -4);
@@ -2769,21 +3922,72 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
       }
 
-      if (phase === 'knockout') {
+      // Tactical Corner Minimap for large Combat Arena maps
+      if (isArenaMode && (worldW > CANVAS_W || worldH > CANVAS_H)) {
+        const mw = 138;
+        const mh = Math.round((worldH / worldW) * mw);
+        const mx = 12;
+        const my = CANVAS_H - mh - 12;
+        ctx.save();
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.86)';
+        ctx.fillRect(mx, my, mw, mh);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(mx, my, mw, mh);
+
+        const sx = mw / worldW;
+        const sy = mh / worldH;
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+        for (const obs of renderFloorData.obstacles) {
+          ctx.fillRect(mx + obs.x * sx, my + obs.y * sy, Math.max(1, obs.w * sx), Math.max(1, obs.h * sy));
+        }
+        // Camera viewport frame
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx + camX * sx, my + camY * sy, CANVAS_W * sx, CANVAS_H * sy);
+
+        // Arena robots
+        ctx.fillStyle = '#f87171';
+        for (const b of bots) {
+          if (!b.alive || b.floor !== viewFloor) continue;
+          ctx.fillRect(mx + b.x * sx - 1.5, my + b.y * sy - 1.5, 3, 3);
+        }
+        // Rivals
+        for (const p of arenaPeers.values()) {
+          if (!p.alive || p.floor !== viewFloor) continue;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(mx + p.x * sx, my + p.y * sy, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Local player
+        if (player.alive) {
+          ctx.fillStyle = '#22d3ee';
+          ctx.beginPath();
+          ctx.arc(mx + player.x * sx, my + player.y * sy, 3.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      if (!isArenaMode && phase === 'knockout') {
         ctx.fillStyle = 'rgba(0,0,0,0.42)';
         ctx.fillRect(0, CANVAS_H - 54, CANVAS_W, 38);
         ctx.fillStyle = '#facc15';
         ctx.font = 'bold 16px monospace';
         ctx.textAlign = 'center';
         ctx.fillText('★ KNOCKED OUT! STARS SPINNING ABOVE YOUR HEAD... ★', CANVAS_W / 2, CANVAS_H - 30);
-      } else if (phase === 'capture') {
+      } else if (!isArenaMode && phase === 'capture') {
         ctx.fillStyle = 'rgba(127, 29, 29, 0.72)';
         ctx.fillRect(0, CANVAS_H - 58, CANVAS_W, 42);
         ctx.fillStyle = '#fef2f2';
         ctx.font = 'bold 16px monospace';
         ctx.textAlign = 'center';
         ctx.fillText('🤖 SECURITY CAPTURED YOU — TREATED AS CAUGHT AFTER HEIST!', CANVAS_W / 2, CANVAS_H - 32);
-      } else if (phase === 'won') {
+      } else if (!isArenaMode && phase === 'won') {
         ctx.fillStyle = 'rgba(6, 78, 59, 0.8)';
         ctx.fillRect(0, CANVAS_H / 2 - 36, CANVAS_W, 72);
         ctx.fillStyle = '#fde047';
@@ -2803,6 +4007,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      arenaUnsubs.forEach((u) => u());
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
       canvas.removeEventListener('mousemove', onMouseMove);
@@ -2811,9 +4016,20 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('blur', onWindowBlur);
     };
-  }, [target.id, target.name, target.payoutCash, target.category, target.buildingHeight, target.policeBreach, target.breachDelaySec, isExploreMode]);
+  }, [target.id, target.name, target.payoutCash, target.category, target.buildingHeight, target.policeBreach, target.breachDelaySec, isExploreMode, isOnlineArena, isNpcArena, arenaRoundNumber, multiplayerArenaRoom?.code, arenaNpcConfig?.style, arenaNpcConfig?.npcCount, arenaNpcConfig?.difficulty, arenaNpcConfig?.botsEnabled]);
 
-  const categoryLabel = isExploreMode
+  const arenaStyle = isOnlineArena
+    ? multiplayerArenaRoom?.heistArena?.style
+    : isNpcArena
+    ? arenaNpcConfig?.style
+    : undefined;
+  const categoryLabel = isArenaMode
+    ? arenaStyle === '1v1'
+      ? 'COMBAT ARENA · ONLINE 1V1'
+      : isNpcArena
+      ? 'COMBAT ARENA · BIG-MAP FFA VS NPCS'
+      : 'COMBAT ARENA · ONLINE FFA'
+    : isExploreMode
     ? target.isOwnedHouse
       ? 'MY HOUSE · EXPLORE'
       : target.category === 'BUILDING'
@@ -2827,6 +4043,9 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     ? 'RETRO JEWELRY HEIST'
     : 'RETRO BANK HEIST';
 
+  const arenaTimeMm = String(Math.floor(arenaHud.elapsedSec / 60)).padStart(1, '0');
+  const arenaTimeSs = String(arenaHud.elapsedSec % 60).padStart(2, '0');
+
   return (
     <div className="fixed inset-0 z-[90] w-screen h-screen bg-zinc-950 flex flex-col font-mono select-none overflow-hidden">
       <div className={`w-full h-full bg-zinc-950 border-t-2 ${isExploreMode ? 'border-emerald-400/80' : 'border-amber-400/80'} flex flex-col overflow-hidden relative`}>
@@ -2837,13 +4056,17 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
               {target.icon} {categoryLabel}
             </span>
             <span className="px-2 py-0.5 rounded bg-zinc-800 border border-white/15 text-amber-200 font-bold text-[10px] uppercase">
-              {hudState.archetypeLabel}
+              {isOnlineArena
+                ? `ROUND ${arenaRoundNumber} · #${multiplayerArenaRoom?.code}`
+                : isNpcArena
+                ? `ROUND ${arenaRoundNumber} · ${activeNpcSkillLabel.toUpperCase()}`
+                : hudState.archetypeLabel}
             </span>
             <div className="min-w-0">
               <div className="text-sm font-black text-white truncate">{target.name}</div>
               <div className="text-[10px] text-zinc-400 truncate">
                 {target.streetLocation}
-                {!isExploreMode && (
+                {!isExploreMode && !isArenaMode && (
                   <>
                     {' · '}
                     {target.hidePayoutUntilStolen && hudState.phase !== 'won'
@@ -2856,6 +4079,16 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {isArenaMode && (
+              <>
+                <div className="px-2.5 py-1 rounded-lg border border-amber-400/60 bg-amber-500/15 text-amber-200 text-[11px] font-black tabular-nums">
+                  {arenaTimeMm}:{arenaTimeSs} · NO LIMIT
+                </div>
+                <div className="px-2.5 py-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 text-emerald-200 text-[11px] font-black tabular-nums">
+                  {arenaHud.localKills} KO · {arenaHud.localDeaths} DEATHS
+                </div>
+              </>
+            )}
             {/* Multi-Floor Pill (Unlimited Floors) */}
             {hudState.availableFloors.length > 1 && (
               <div className="px-2.5 py-1 rounded-lg border border-sky-400/60 bg-sky-500/15 text-sky-200 text-[10px] font-black">
@@ -2863,7 +4096,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                 {hudState.availableFloors.length <= 6
                   ? hudState.availableFloors
                       .map((f) =>
-                        isExploreMode ? formatFloorTag(f) : `${formatFloorTag(f)}:${hudState.botsByFloor[f] ?? 0}`
+                        isExploreMode || isArenaMode ? formatFloorTag(f) : `${formatFloorTag(f)}:${hudState.botsByFloor[f] ?? 0}`
                       )
                       .join(' · ')
                   : `${formatFloorTag(hudState.availableFloors[0])}–${formatFloorTag(
@@ -2872,8 +4105,8 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
               </div>
             )}
 
-            {/* Multi-Vault Status */}
-            {!isExploreMode && hudState.vaultSummaries.length > 0 && (
+            {/* Multi-Vault Status (Heist Mode Only) */}
+            {!isExploreMode && !isArenaMode && hudState.vaultSummaries.length > 0 && (
               <div className="flex items-center gap-1.5">
                 {hudState.vaultSummaries.map((v) => (
                   <span
@@ -2895,7 +4128,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             {!isExploreMode && (
               <>
                 <div className="flex items-center gap-1.5 bg-black/70 border border-white/15 px-2.5 py-1 rounded-lg">
-                  <span className="text-[10px] font-black text-cyan-300">SHIELD</span>
+                  <span className="text-[10px] font-black text-cyan-300">{isArenaMode ? 'HP' : 'SHIELD'}</span>
                   <div className="w-20 h-2.5 bg-zinc-800 rounded overflow-hidden border border-white/10">
                     <div
                       className={`h-full transition-all duration-100 ${
@@ -2907,21 +4140,23 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                   <span className="text-[10px] font-black text-white tabular-nums">{hudState.hp}%</span>
                 </div>
 
-                {hudState.breachSecondsLeft !== null && hudState.breachSecondsLeft > 0 && hudState.phase === 'playing' && (
+                {!isArenaMode && hudState.breachSecondsLeft !== null && hudState.breachSecondsLeft > 0 && hudState.phase === 'playing' && (
                   <div className="px-2.5 py-1 rounded-lg border border-red-400 bg-red-600/30 text-amber-200 text-[11px] font-black tabular-nums animate-pulse">
                     ⏳ {hudState.policeBreachCount} COPS IN {hudState.breachSecondsLeft}S
                   </div>
                 )}
 
-                <div
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-black ${
-                    hudState.policeBreachActive
-                      ? 'bg-blue-500/20 border-red-400/80 text-amber-300 animate-pulse'
-                      : 'bg-rose-500/20 border-rose-400/70 text-rose-300'
-                  }`}
-                >
-                  {hudState.policeBreachActive ? '👮/🤖' : '🤖'} HOSTILES: {hudState.botsAlive}/{hudState.totalBots}
-                </div>
+                {hudState.totalBots > 0 && (
+                  <div
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-black ${
+                      hudState.policeBreachActive
+                        ? 'bg-blue-500/20 border-red-400/80 text-amber-300 animate-pulse'
+                        : 'bg-rose-500/20 border-rose-400/70 text-rose-300'
+                    }`}
+                  >
+                    {hudState.policeBreachActive ? '👮/🤖' : '🤖'} {isArenaMode ? 'ROBOTS' : 'HOSTILES'}: {hudState.botsAlive}/{hudState.totalBots}
+                  </div>
+                )}
               </>
             )}
 
@@ -2994,10 +4229,17 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             {hudState.phase === 'playing' && (
               <button
                 type="button"
-                onClick={onAbort}
-                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-white/15 text-[10px] font-black cursor-pointer"
+                onClick={() => {
+                  if (isOnlineArena) {
+                    multiplayerService.leaveRoom();
+                    callbacksRef.current.onLeaveArenaRoom?.();
+                  } else {
+                    onAbort();
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-white/15 text-[10px] font-black cursor-pointer whitespace-nowrap shrink-0"
               >
-                {isExploreMode ? '🚪 EXIT BUILDING' : '✖ ABORT'}
+                {isArenaMode ? 'LEAVE ARENA' : isExploreMode ? '🚪 EXIT BUILDING' : '✖ ABORT'}
               </button>
             )}
           </div>
@@ -3066,6 +4308,210 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                 </button>
               )}
           </div>
+
+          {/* Live Combat Arena Standings & Kill Feed HUD */}
+          {isArenaMode && !arenaMatchResult && (
+            <div className="absolute top-3 right-3 z-20 w-56 flex flex-col gap-2 pointer-events-none">
+              <div className="bg-zinc-950/88 border border-zinc-800 rounded-xl p-2.5 backdrop-blur-xs">
+                <div className="text-[10px] font-black uppercase tracking-wider text-amber-400 border-b border-zinc-800 pb-1 mb-1.5 flex items-center justify-between">
+                  <span>KO Standings</span>
+                  <span className="tabular-nums text-zinc-400">
+                    {arenaHud.totalPlayers} Fighters
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {arenaHud.standings.slice(0, 6).map((s) => (
+                    <div
+                      key={s.playerId}
+                      className={`flex items-center justify-between gap-1.5 text-[10px] px-1.5 py-0.5 rounded ${
+                        s.playerId === localArenaId
+                          ? 'bg-amber-400/15 text-white font-black'
+                          : 'text-zinc-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-xs shrink-0"
+                          style={{ backgroundColor: s.color }}
+                        />
+                        <span className={`truncate ${!s.alive ? 'opacity-50' : ''}`}>
+                          {s.name.replace(' (Bot)', '')}
+                        </span>
+                      </div>
+                      <span className="tabular-nums shrink-0 text-amber-300 font-bold">
+                        {s.kills}KO · {s.deaths ?? 0}D
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {arenaFeed.length > 0 && (
+                <div className="bg-zinc-950/82 border border-zinc-800 rounded-xl p-2 flex flex-col gap-1">
+                  {arenaFeed.map((line, i) => (
+                    <div key={i} className="text-[10px] text-zinc-300 leading-tight truncate">
+                      {line}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Elimination / Spectate Banner in Combat Arena */}
+          {isArenaMode && !arenaHud.localAlive && !arenaMatchResult && (
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 bg-zinc-950/92 border border-sky-400/60 rounded-xl px-5 py-2.5 flex items-center gap-3 shadow-xl">
+              <span className="text-xs font-black text-sky-300 tabular-nums">
+                {isOnlineArena && spectateTargetName
+                  ? `ELIMINATED · SPECTATING ${spectateTargetName.toUpperCase()} · [←/→] SWITCH`
+                  : 'ELIMINATED — FINALIZING STANDINGS...'}
+              </span>
+            </div>
+          )}
+
+          {/* Post-Match Podium, Rank Update & Rematch Overlay */}
+          {isArenaMode && arenaMatchResult && (
+            <div className="absolute inset-0 z-30 bg-black/82 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="w-full max-w-lg bg-zinc-950 border border-amber-400/60 rounded-2xl p-5 shadow-2xl flex flex-col gap-4">
+                <div className="text-center border-b border-zinc-800 pb-3">
+                  <div className="text-[11px] font-black uppercase tracking-widest text-amber-400">
+                    Round #{arenaMatchResult.roundNumber} Complete
+                  </div>
+                  <h3 className="text-xl font-black text-white mt-1">
+                    {(arenaMatchResult.winnerName || 'Top Fighter').replace(' (Bot)', '')} Wins
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">{arenaMatchResult.winReason}</p>
+                </div>
+
+                {arenaRankUpdate && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="px-2 py-0.5 rounded text-[10px] font-black uppercase border"
+                          style={{
+                            color: arenaRankUpdate.newTier.color,
+                            backgroundColor: arenaRankUpdate.newTier.badgeBg,
+                            borderColor: arenaRankUpdate.newTier.borderColor,
+                          }}
+                        >
+                          {arenaRankUpdate.newTier.name}
+                        </span>
+                        {arenaRankUpdate.promoted && (
+                          <span className="text-[11px] font-black text-amber-300">RANK UP!</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 mt-1 tabular-nums">
+                        Total RP: <span className="text-white font-bold">{arenaRankUpdate.rpAfter.toLocaleString()}</span>
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <div className="text-sm font-black text-emerald-400">+{arenaRankUpdate.rpEarned} RP</div>
+                      <div className="text-[10px] text-zinc-400">
+                        {arenaRankUpdate.profile.wins} Wins · {arenaRankUpdate.profile.totalKills} Total KOs
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto">
+                  {arenaMatchResult.standings.map((entry) => {
+                    const isMe = entry.playerId === localArenaId;
+                    return (
+                      <div
+                        key={entry.playerId}
+                        className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
+                          entry.rank === 1
+                            ? 'bg-amber-400/15 border-amber-400/60'
+                            : isMe
+                            ? 'bg-zinc-900 border-zinc-700'
+                            : 'bg-zinc-900/60 border-zinc-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-5 text-xs font-black text-amber-300 tabular-nums">
+                            #{entry.rank}
+                          </span>
+                          <span
+                            className="w-3 h-3 rounded-xs shrink-0"
+                            style={{ backgroundColor: entry.color }}
+                          />
+                          <span className="text-xs font-bold text-white truncate">
+                            {entry.name.replace(' (Bot)', '')} {isMe ? '(YOU)' : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs tabular-nums shrink-0">
+                          <span className="text-amber-300 font-black">{entry.kills} KO</span>
+                          <span className="text-zinc-400 font-bold">{entry.deaths ?? 0} Deaths</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5 pt-2 border-t border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOnlineArena) {
+                        multiplayerService.leaveRoom();
+                        callbacksRef.current.onLeaveArenaRoom?.();
+                      } else {
+                        callbacksRef.current.onAbort();
+                      }
+                    }}
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-black uppercase cursor-pointer whitespace-nowrap"
+                  >
+                    {isNpcArena ? 'Back to Combat Arena' : 'Leave Arena'}
+                  </button>
+
+                  {isNpcArena ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArenaMatchResult(null);
+                        setArenaRankUpdate(null);
+                        setNpcRoundSeed((s) => s + 1);
+                      }}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black uppercase cursor-pointer whitespace-nowrap"
+                    >
+                      Play Again
+                    </button>
+                  ) : multiplayerService.isHost() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const arena = arenaRoomRef.current?.heistArena;
+                        if (!arena) return;
+                        const seed = buildHeistArenaSeedPayload(
+                          {
+                            id: arena.targetId,
+                            name: arena.targetName,
+                            category: arena.targetCategory,
+                            payoutCash: arena.payoutCash,
+                          },
+                          false
+                        );
+                        setArenaMatchResult(null);
+                        setArenaRankUpdate(null);
+                        multiplayerService.rematchHeist({
+                          immediateStart: true,
+                          ...seed,
+                        });
+                      }}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black uppercase cursor-pointer whitespace-nowrap"
+                    >
+                      Play Next Round
+                    </button>
+                  ) : (
+                    <span className="text-xs text-zinc-400 font-bold">
+                      Waiting for Host to start next round...
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {activeMiniGame && (
             <InteriorMiniGameModal
@@ -3318,7 +4764,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
               </>
             ) : (
               <>
-                <strong className="text-cyan-300">[Space / Left Click]</strong> Shoot Ahead
+                <strong className="text-cyan-300">[Space / Click]</strong> Single-Shot Fire (Press Per Shot)
               </>
             )}
             {hudState.availableFloors.length > 1 && (
@@ -3335,7 +4781,9 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
             )}
           </div>
           <div className={isExploreMode ? 'text-emerald-300 font-bold' : 'text-amber-300 font-bold'}>
-            {isExploreMode
+            {isArenaMode
+              ? '⚔️ Combat Arena — Fighters regenerate HP out of combat. Eliminated fighters stay out!'
+              : isExploreMode
               ? '✨ Peaceful Interior Exploration — Walk to Bottom Door or press [ESC] to return to car.'
               : '⚠️ Clear all security bots on a floor to unlock that floor’s vault!'}
           </div>

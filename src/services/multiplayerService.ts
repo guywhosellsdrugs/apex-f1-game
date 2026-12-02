@@ -39,6 +39,154 @@ import {
   update as rtdbUpdate,
 } from 'firebase/database';
 
+export type RoomMode = 'f1' | 'metro_city' | 'heist_arena';
+export type MetroServerStyle = 'regular' | 'cops_and_robbers';
+export type HeistArenaStyle = '1v1' | 'solos';
+export type MetroRole = 'cop' | 'civilian' | 'robber';
+
+export interface HeistArenaVaultState {
+  id: string;
+  floor: number;
+  label: string;
+  cashShare: number;
+  unlocked: boolean;
+  lootedBy: string | null;
+  lootedByName: string | null;
+}
+
+export interface HeistArenaBotState {
+  id: number;
+  floor: number;
+  alive: boolean;
+}
+
+export interface HeistArenaState {
+  style: HeistArenaStyle;
+  targetId: string;
+  targetName: string;
+  targetCategory: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'ARENA';
+  payoutCash: number;
+  streetLocation: string;
+  icon: string;
+  botsEnabled: boolean;
+  matchState: 'lobby' | 'playing' | 'finished';
+  roundNumber: number;
+  matchStartedAt: number;
+  roundDurationSec: number;
+  vaults: HeistArenaVaultState[];
+  bots: HeistArenaBotState[];
+  winnerId: string | null;
+  winnerName: string | null;
+  winReason: string | null;
+}
+
+export interface HeistPeerTelemetry {
+  playerId: string;
+  name: string;
+  color: string;
+  floor: number;
+  x: number;
+  y: number;
+  aimAngle: number;
+  walkCycle: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  kills: number;
+  lootCash: number;
+}
+
+export interface HeistPeerShootEvent {
+  playerId: string;
+  color: string;
+  floor: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+export interface HeistDamageEvent {
+  targetId: string;
+  shooterId: string;
+  hp: number;
+  maxHp: number;
+}
+
+export interface HeistEliminationEvent {
+  targetId: string;
+  targetName: string;
+  killerId: string;
+  killerName: string;
+  killerKills: number;
+  killerLootCash: number;
+  bountyAwarded: number;
+  respawnInMs?: number;
+  targetDeaths?: number;
+  floor: number;
+  x: number;
+  y: number;
+}
+
+export interface HeistPlayerRespawnedEvent {
+  playerId: string;
+  name: string;
+  hp: number;
+  maxHp: number;
+  spawnSlot: number;
+}
+
+export interface HeistBotRespawnedEvent {
+  botId: number;
+  floor: number;
+}
+
+export interface HeistStandingEntry {
+  rank: number;
+  playerId: string;
+  name: string;
+  color: string;
+  alive: boolean;
+  hp: number;
+  kills: number;
+  deaths?: number;
+  lootCash: number;
+  damageDealt: number;
+}
+
+export interface HeistMatchEndedEvent {
+  winnerId: string | null;
+  winnerName: string | null;
+  winReason: string;
+  roundNumber: number;
+  standings: HeistStandingEntry[];
+  room: RoomPublicState;
+}
+
+export interface CreateHeistRoomParams {
+  style: HeistArenaStyle;
+  serverName?: string;
+  isPublic: boolean;
+  maxPlayers: number;
+  targetId: string;
+  targetName: string;
+  targetCategory: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'ARENA';
+  payoutCash: number;
+  streetLocation: string;
+  icon: string;
+  botsEnabled: boolean;
+  player: {
+    name: string;
+  };
+}
+
+export interface JoinHeistRoomParams {
+  code: string;
+  player: {
+    name: string;
+  };
+}
+
 export interface RoomPlayerPublic {
   id: string;
   name: string;
@@ -55,10 +203,53 @@ export interface RoomPlayerPublic {
   position: number;
   finished: boolean;
   finishTime?: number;
+  role?: MetroRole;
+  streetCarId?: string;
+  trimId?: string;
+  bodyColorHex?: string;
+  x?: number;
+  y?: number;
+  z?: number;
+  heading?: number;
+  isPoliceOnDuty?: boolean;
+  sirenActive?: boolean;
+  isRobbingBank?: boolean;
+  robberyTargetId?: string;
+  robberyTargetName?: string;
+  robberyX?: number;
+  robberyZ?: number;
+  robberyPotentialCash?: number;
+  carryingLoot?: number;
+  wantedStars?: number;
+  isArrested?: boolean;
+  arrestedUntil?: number;
+  arrestsCount?: number;
+  crewId?: string;
+  crewName?: string;
+  arenaColor?: string;
+  arenaSpawnSlot?: number;
+  arenaFloor?: number;
+  arenaX?: number;
+  arenaY?: number;
+  arenaAimAngle?: number;
+  arenaWalkCycle?: number;
+  arenaHp?: number;
+  arenaMaxHp?: number;
+  arenaAlive?: boolean;
+  arenaKills?: number;
+  arenaDeaths?: number;
+  arenaLootCash?: number;
+  arenaDamageDealt?: number;
 }
 
 export interface RoomPublicState {
   code: string;
+  mode?: RoomMode;
+  metroStyle?: MetroServerStyle;
+  serverName?: string;
+  isPublic?: boolean;
+  maxPlayers?: number;
+  aiPoliceEnabled?: boolean;
   hostId: string;
   circuitId: string;
   laps: number;
@@ -67,6 +258,7 @@ export interface RoomPublicState {
   hasTeammates: boolean;
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: RoomPlayerPublic[];
+  heistArena?: HeistArenaState;
   createdAt: number;
   chat?: ChatMessage[];
 }
@@ -77,6 +269,120 @@ export interface ChatMessage {
   teamColor: string;
   text: string;
   timestamp: number;
+  role?: MetroRole;
+  isSystem?: boolean;
+}
+
+export interface MetroPeerState {
+  playerId: string;
+  name: string;
+  role: MetroRole;
+  streetCarId: string;
+  trimId?: string;
+  bodyColorHex: string;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  speedKmh: number;
+  isPoliceOnDuty: boolean;
+  sirenActive: boolean;
+  isRobbingBank: boolean;
+  robberyTargetId?: string;
+  robberyTargetName?: string;
+  robberyX?: number;
+  robberyZ?: number;
+  robberyPotentialCash: number;
+  carryingLoot: number;
+  wantedStars: number;
+  isArrested: boolean;
+  jailRemainingSec: number;
+  crewId?: string;
+  crewName?: string;
+}
+
+export interface MetroRobberyAlert {
+  robberId: string;
+  robberName: string;
+  crewId?: string;
+  crewName?: string;
+  crewSize?: number;
+  targetId: string;
+  targetName: string;
+  category: string;
+  x: number;
+  z: number;
+  potentialCash: number;
+  startedAt: number;
+}
+
+export interface MetroHeistPayoutEvent {
+  payoutId: string;
+  earnerId: string;
+  earnerName: string;
+  crewId: string | null;
+  crewName: string | null;
+  targetName: string;
+  totalBanked: number;
+  splitCount: number;
+  shareAmount: number;
+  isCrewSplit: boolean;
+  recipientIds: string[];
+  recipientNames: string[];
+  timestamp: number;
+}
+
+export interface MetroCrewInviteEvent {
+  inviteId: string;
+  fromPlayerId: string;
+  fromPlayerName: string;
+  crewId?: string;
+  crewName: string;
+  crewSize: number;
+}
+
+export interface MetroArrestEvent {
+  arrestId: string;
+  copId: string;
+  copName: string;
+  targetId: string;
+  targetName: string;
+  bankName: string;
+  seizedLoot: number;
+  copReward: number;
+  robberFine: number;
+  jailSec: number;
+  timestamp: number;
+}
+
+export interface CreateMetroServerParams {
+  serverName: string;
+  metroStyle?: MetroServerStyle;
+  isPublic: boolean;
+  maxPlayers: number;
+  aiPoliceEnabled: boolean;
+  player: {
+    name: string;
+    role: 'cop' | 'civilian';
+    streetCarId: string;
+    trimId?: string;
+    bodyColorHex: string;
+    x?: number;
+    z?: number;
+  };
+}
+
+export interface JoinMetroServerParams {
+  code: string;
+  player: {
+    name: string;
+    role: 'cop' | 'civilian';
+    streetCarId: string;
+    trimId?: string;
+    bodyColorHex: string;
+    x?: number;
+    z?: number;
+  };
 }
 
 export interface CreateRoomParams {
@@ -114,10 +420,35 @@ export class MultiplayerService {
   private chatListeners: Set<(msg: ChatMessage) => void> = new Set();
   private errorListeners: Set<(err: string) => void> = new Set();
   private telemetryListeners: Set<(sync: { playerId: string; progress: number; lap: number; speedKmh: number; lateralOffset: number; position: number; x?: number; y?: number; z?: number; heading?: number }) => void> = new Set();
+  private metroPeerListeners: Set<(peer: MetroPeerState) => void> = new Set();
+  private metroPeerLeftListeners: Set<(playerId: string) => void> = new Set();
+  private metroRobberyAlertListeners: Set<(alert: MetroRobberyAlert) => void> = new Set();
+  private metroArrestListeners: Set<(ev: MetroArrestEvent) => void> = new Set();
+  private metroArrestDeniedListeners: Set<(message: string) => void> = new Set();
+  private metroHeistPayoutListeners: Set<(ev: MetroHeistPayoutEvent) => void> = new Set();
+  private metroCrewInviteListeners: Set<(inv: MetroCrewInviteEvent) => void> = new Set();
+  private heistMatchStartListeners: Set<(room: RoomPublicState) => void> = new Set();
+  private heistPeerStateListeners: Set<(peer: HeistPeerTelemetry) => void> = new Set();
+  private heistPeerShootListeners: Set<(shot: HeistPeerShootEvent) => void> = new Set();
+  private heistPeerLeftListeners: Set<(playerId: string) => void> = new Set();
+  private heistDamagedListeners: Set<(ev: HeistDamageEvent) => void> = new Set();
+  private heistEliminatedListeners: Set<(ev: HeistEliminationEvent) => void> = new Set();
+  private heistPlayerRespawnedListeners: Set<(ev: HeistPlayerRespawnedEvent) => void> = new Set();
+  private heistBotKilledListeners: Set<(ev: { botId: number; floor: number; killerId: string; killerName: string }) => void> = new Set();
+  private heistBotRespawnedListeners: Set<(ev: HeistBotRespawnedEvent) => void> = new Set();
+  private heistVaultUnlockedListeners: Set<(ev: { vaultId: string; floor: number; label: string }) => void> = new Set();
+  private heistVaultClaimedListeners: Set<(ev: { vaultId: string; floor: number; label: string; cashShare: number; claimerId: string; claimerName: string }) => void> = new Set();
+  private heistMatchEndedListeners: Set<(ev: HeistMatchEndedEvent) => void> = new Set();
+  private processedArrestIds: Set<string> = new Set();
+  private processedPayoutIds: Set<string> = new Set();
   private broadcastChannel: BroadcastChannel | null = null;
   private pollInterval: any = null;
+  private reconnectTimer: any = null;
   private isConnecting: boolean = false;
   private lastTelemetryPost: number = 0;
+  private lastMetroTelemetryPost: number = 0;
+  private lastHeistTelemetryPost: number = 0;
+  private lastMetroRestPoll: number = 0;
   private lastFirestoreTelemetryPost: number = 0;
   private firestoreUnsub: Unsubscribe | null = null;
   private telemetryUnsub: Unsubscribe | null = null;
@@ -191,6 +522,15 @@ export class MultiplayerService {
         ws.onopen = () => {
           clearTimeout(connectTimeout);
           this.activeMode = 'server';
+          if (this.currentRoom && this.localPlayerId) {
+            this.send({
+              type: 'rebind_player',
+              payload: {
+                code: this.currentRoom.code,
+                playerId: this.localPlayerId,
+              },
+            });
+          }
           finish(true);
         };
 
@@ -206,6 +546,14 @@ export class MultiplayerService {
 
         ws.onclose = () => {
           this.ws = null;
+          if (this.currentRoom && this.localPlayerId && typeof window !== 'undefined') {
+            if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = setTimeout(() => {
+              if (this.currentRoom && this.localPlayerId) {
+                this.connect();
+              }
+            }, 1500);
+          }
         };
       } catch {
         this.ws = null;
@@ -214,14 +562,29 @@ export class MultiplayerService {
     });
   }
 
+  private emitMetroArrest(ev: MetroArrestEvent) {
+    if (!ev || !ev.arrestId) return;
+    if (this.processedArrestIds.has(ev.arrestId)) return;
+    this.processedArrestIds.add(ev.arrestId);
+    if (this.processedArrestIds.size > 200) {
+      const first = this.processedArrestIds.values().next().value;
+      if (first) this.processedArrestIds.delete(first);
+    }
+    this.metroArrestListeners.forEach((cb) => cb(ev));
+  }
+
   private handleMessage(data: string) {
     try {
       const msg = JSON.parse(data);
       switch (msg.type) {
         case 'room_created':
         case 'room_joined':
-        case 'room_updated': {
-          const room = msg.payload.room;
+        case 'room_updated':
+        case 'metro_server_created':
+        case 'metro_server_joined':
+        case 'heist_room_created':
+        case 'heist_room_joined': {
+          const room = msg.payload?.room;
           if (room) {
             this.currentRoom = room;
             if (msg.payload.playerId || msg.payload.yourId) {
@@ -229,6 +592,86 @@ export class MultiplayerService {
             }
             this.notifyRoom();
             this.postToBroadcast({ type: 'room_sync', room: this.currentRoom });
+          }
+          break;
+        }
+        case 'heist_match_started': {
+          const room = msg.payload?.room;
+          if (room) {
+            this.currentRoom = room;
+            this.notifyRoom();
+            this.heistMatchStartListeners.forEach((cb) => cb(room));
+          }
+          break;
+        }
+        case 'heist_peer_state': {
+          if (msg.payload && msg.payload.playerId !== this.localPlayerId) {
+            this.heistPeerStateListeners.forEach((cb) => cb(msg.payload as HeistPeerTelemetry));
+          }
+          break;
+        }
+        case 'heist_peer_shoot': {
+          if (msg.payload && msg.payload.playerId !== this.localPlayerId) {
+            this.heistPeerShootListeners.forEach((cb) => cb(msg.payload as HeistPeerShootEvent));
+          }
+          break;
+        }
+        case 'heist_peer_left': {
+          if (msg.payload?.playerId) {
+            this.heistPeerLeftListeners.forEach((cb) => cb(msg.payload.playerId));
+          }
+          break;
+        }
+        case 'heist_player_damaged': {
+          if (msg.payload) {
+            this.heistDamagedListeners.forEach((cb) => cb(msg.payload as HeistDamageEvent));
+          }
+          break;
+        }
+        case 'heist_player_eliminated': {
+          if (msg.payload) {
+            this.heistEliminatedListeners.forEach((cb) => cb(msg.payload as HeistEliminationEvent));
+          }
+          break;
+        }
+        case 'heist_player_respawned': {
+          if (msg.payload) {
+            this.heistPlayerRespawnedListeners.forEach((cb) => cb(msg.payload as HeistPlayerRespawnedEvent));
+          }
+          break;
+        }
+        case 'heist_bot_killed': {
+          if (msg.payload) {
+            this.heistBotKilledListeners.forEach((cb) => cb(msg.payload));
+          }
+          break;
+        }
+        case 'heist_bot_respawned': {
+          if (msg.payload) {
+            this.heistBotRespawnedListeners.forEach((cb) => cb(msg.payload as HeistBotRespawnedEvent));
+          }
+          break;
+        }
+        case 'heist_vault_unlocked': {
+          if (msg.payload) {
+            this.heistVaultUnlockedListeners.forEach((cb) => cb(msg.payload));
+          }
+          break;
+        }
+        case 'heist_vault_claimed': {
+          if (msg.payload) {
+            this.heistVaultClaimedListeners.forEach((cb) => cb(msg.payload));
+          }
+          break;
+        }
+        case 'heist_match_ended': {
+          if (msg.payload) {
+            const ev = msg.payload as HeistMatchEndedEvent;
+            if (ev.room) {
+              this.currentRoom = ev.room;
+              this.notifyRoom();
+            }
+            this.heistMatchEndedListeners.forEach((cb) => cb(ev));
           }
           break;
         }
@@ -246,6 +689,53 @@ export class MultiplayerService {
         case 'peer_telemetry':
         case 'telemetry_sync': {
           this.telemetryListeners.forEach((cb) => cb(msg.payload));
+          break;
+        }
+        case 'metro_peer_state': {
+          if (msg.payload && msg.payload.playerId !== this.localPlayerId) {
+            this.metroPeerListeners.forEach((cb) => cb(msg.payload as MetroPeerState));
+          }
+          break;
+        }
+        case 'metro_peer_left': {
+          if (msg.payload?.playerId) {
+            this.metroPeerLeftListeners.forEach((cb) => cb(msg.payload.playerId));
+          }
+          break;
+        }
+        case 'metro_robbery_alert': {
+          if (msg.payload) {
+            this.metroRobberyAlertListeners.forEach((cb) => cb(msg.payload as MetroRobberyAlert));
+          }
+          break;
+        }
+        case 'metro_arrest_confirmed': {
+          if (msg.payload) {
+            this.emitMetroArrest(msg.payload as MetroArrestEvent);
+          }
+          break;
+        }
+        case 'metro_arrest_denied': {
+          const errMsg = msg.payload?.message || 'Arrest request denied by server.';
+          this.metroArrestDeniedListeners.forEach((cb) => cb(errMsg));
+          break;
+        }
+        case 'metro_heist_payout': {
+          const ev = msg.payload as MetroHeistPayoutEvent;
+          if (ev && ev.payoutId && !this.processedPayoutIds.has(ev.payoutId)) {
+            this.processedPayoutIds.add(ev.payoutId);
+            if (this.processedPayoutIds.size > 200) {
+              const first = this.processedPayoutIds.values().next().value;
+              if (first) this.processedPayoutIds.delete(first);
+            }
+            this.metroHeistPayoutListeners.forEach((cb) => cb(ev));
+          }
+          break;
+        }
+        case 'metro_crew_invite': {
+          if (msg.payload) {
+            this.metroCrewInviteListeners.forEach((cb) => cb(msg.payload as MetroCrewInviteEvent));
+          }
           break;
         }
         case 'chat_broadcast': {
@@ -279,6 +769,10 @@ export class MultiplayerService {
     } else if (data.type === 'peer_telemetry' && data.payload) {
       if (data.payload.playerId !== this.localPlayerId) {
         this.telemetryListeners.forEach((cb) => cb(data.payload));
+      }
+    } else if (data.type === 'metro_peer_state' && data.payload) {
+      if (data.payload.playerId !== this.localPlayerId) {
+        this.metroPeerListeners.forEach((cb) => cb(data.payload));
       }
     } else if (data.type === 'chat_broadcast' && data.payload) {
       this.chatListeners.forEach((cb) => cb(data.payload));
@@ -1052,8 +1546,8 @@ export class MultiplayerService {
       const code = this.currentRoom.code;
       const isHost = this.isHost();
 
-      if (isHost) {
-        // If host leaves, close the room entirely
+      if (isHost && (this.currentRoom.mode || 'f1') === 'f1') {
+        // If host leaves an F1 lobby, close the room; Metro City & Heist Arena auto-migrate host on server
         this.closeRoom('Room closed because the host left.');
         return;
       }
@@ -1086,6 +1580,782 @@ export class MultiplayerService {
     this.currentRoom = null;
     this.localPlayerId = null;
     this.notifyRoom();
+  }
+
+  // =========================================================================
+  // METRO CITY MULTIPLAYER CLIENT METHODS (Host / Browse / Join / Cops & Robbers)
+  // =========================================================================
+  public async hostMetroServer(
+    params: CreateMetroServerParams
+  ): Promise<{ success: boolean; code?: string; room?: RoomPublicState; error?: string }> {
+    await this.connect();
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const wsRes = await new Promise<{ success: boolean; code?: string; room?: RoomPublicState; error?: string }>((resolve) => {
+        let done = false;
+        const onRoom = (room: RoomPublicState | null) => {
+          if (!done && room && room.code && room.mode === 'metro_city') {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            this.startPolling(room.code);
+            resolve({ success: true, code: room.code, room });
+          }
+        };
+        const onErr = (err: string) => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: err });
+          }
+        };
+        this.listeners.add(onRoom);
+        this.errorListeners.add(onErr);
+        this.send({ type: 'metro_create_server', payload: params });
+        setTimeout(() => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: 'timeout' });
+          }
+        }, 1600);
+      });
+      if (wsRes.success) return wsRes;
+    }
+
+    try {
+      const res = await fetch('/api/metro-rooms/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.success && data.room) {
+          this.activeMode = 'server';
+          this.currentRoom = data.room;
+          this.localPlayerId = data.playerId || data.yourId;
+          this.notifyRoom();
+          this.startPolling(data.room.code);
+          this.bindSocketToCurrentRoom();
+          return { success: true, code: data.room.code, room: data.room };
+        }
+      }
+    } catch {}
+
+    return { success: false, error: 'Could not reach Metro City multiplayer server.' };
+  }
+
+  public async listMetroServers(): Promise<RoomPublicState[]> {
+    try {
+      const res = await fetch('/api/metro-rooms');
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.rooms)) {
+          return data.rooms;
+        }
+      }
+    } catch {}
+    return [];
+  }
+
+  public async joinMetroServer(
+    params: JoinMetroServerParams
+  ): Promise<{ success: boolean; room?: RoomPublicState; error?: string }> {
+    const cleanCode = String(params.code || '').trim().toUpperCase();
+    if (!cleanCode || cleanCode.length !== 4) {
+      return { success: false, error: 'Please enter a valid 4-digit Metro City server code.' };
+    }
+
+    await this.connect();
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const wsRes = await new Promise<{ success: boolean; room?: RoomPublicState; error?: string }>((resolve) => {
+        let done = false;
+        const onRoom = (room: RoomPublicState | null) => {
+          if (!done && room && room.code === cleanCode && room.mode === 'metro_city') {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            this.startPolling(cleanCode);
+            resolve({ success: true, room });
+          }
+        };
+        const onErr = (err: string) => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: err });
+          }
+        };
+        this.listeners.add(onRoom);
+        this.errorListeners.add(onErr);
+        this.send({ type: 'metro_join_server', payload: { ...params, code: cleanCode } });
+        setTimeout(() => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: 'timeout' });
+          }
+        }, 1600);
+      });
+      if (wsRes.success) return wsRes;
+      if (wsRes.error && wsRes.error !== 'timeout') return wsRes;
+    }
+
+    try {
+      const res = await fetch('/api/metro-rooms/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...params, code: cleanCode }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        if (res.ok && data.success && data.room) {
+          this.activeMode = 'server';
+          this.currentRoom = data.room;
+          this.localPlayerId = data.playerId || data.yourId;
+          this.notifyRoom();
+          this.startPolling(cleanCode);
+          this.bindSocketToCurrentRoom();
+          return { success: true, room: data.room };
+        }
+        return { success: false, error: data.error || `Server #${cleanCode} not found.` };
+      }
+    } catch {}
+
+    return { success: false, error: `Could not connect to Metro City server #${cleanCode}.` };
+  }
+
+  public async quickJoinMetroServer(
+    params: Omit<JoinMetroServerParams, 'code'> & {
+      serverName?: string;
+      metroStyle?: MetroServerStyle;
+      maxPlayers?: number;
+      aiPoliceEnabled?: boolean;
+    }
+  ): Promise<{ success: boolean; room?: RoomPublicState; isNew?: boolean; error?: string }> {
+    await this.connect();
+    try {
+      const res = await fetch('/api/metro-rooms/quick-join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.success && data.room) {
+          this.activeMode = 'server';
+          this.currentRoom = data.room;
+          this.localPlayerId = data.playerId || data.yourId;
+          this.notifyRoom();
+          this.startPolling(data.room.code);
+          this.bindSocketToCurrentRoom();
+          return { success: true, room: data.room, isNew: Boolean(data.isNew) };
+        }
+      }
+    } catch {}
+    return { success: false, error: 'Quick Join failed — could not reach server.' };
+  }
+
+  private bindSocketToCurrentRoom() {
+    if (this.currentRoom && this.localPlayerId && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.send({
+        type: 'rebind_player',
+        payload: {
+          code: this.currentRoom.code,
+          playerId: this.localPlayerId,
+        },
+      });
+    }
+  }
+
+  public sendMetroPlayerState(state: {
+    x: number;
+    y: number;
+    z: number;
+    heading: number;
+    speedKmh: number;
+    streetCarId: string;
+    trimId?: string;
+    bodyColorHex: string;
+    isPoliceOnDuty: boolean;
+    sirenActive: boolean;
+    wantedStars: number;
+  }) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) return;
+    const now = Date.now();
+    if (now - this.lastMetroTelemetryPost < 45) return;
+    this.lastMetroTelemetryPost = now;
+
+    this.send({
+      type: 'metro_player_state',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        ...state,
+      },
+    });
+
+    // Periodic REST sync keeps telemetry + peer list fresh even if WS hiccups
+    const restIntervalMs = this.ws && this.ws.readyState === WebSocket.OPEN ? 600 : 120;
+    if (now - this.lastMetroRestPoll >= restIntervalMs) {
+      this.lastMetroRestPoll = now;
+      fetch(`/api/metro-rooms/${this.currentRoom.code}/telemetry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId: this.localPlayerId, ...state }),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data?.peers && Array.isArray(data.peers)) {
+            data.peers.forEach((peer: MetroPeerState) => {
+              this.metroPeerListeners.forEach((cb) => cb(peer));
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  public async setMetroRole(role: 'cop' | 'civilian'): Promise<{ success: boolean; error?: string }> {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) {
+      return { success: false, error: 'Not in a Metro City server' };
+    }
+    this.send({
+      type: 'metro_set_role',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        role,
+      },
+    });
+    try {
+      const res = await fetch(`/api/metro-rooms/${this.currentRoom.code}/role`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId: this.localPlayerId, role }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data?.error || 'Could not switch role' };
+      if (data.room) {
+        this.currentRoom = data.room;
+        this.notifyRoom();
+      }
+      return { success: true };
+    } catch {
+      return { success: true };
+    }
+  }
+
+  public notifyMetroRobberyStart(info: {
+    targetId: string;
+    targetName: string;
+    category: string;
+    x: number;
+    z: number;
+    potentialCash: number;
+  }) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) return;
+    this.send({
+      type: 'metro_robbery_start',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        ...info,
+      },
+    });
+    fetch(`/api/metro-rooms/${this.currentRoom.code}/robbery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId: this.localPlayerId, action: 'start', ...info }),
+    }).catch(() => {});
+  }
+
+  public notifyMetroRobberyComplete(lootAmount: number) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) return;
+    this.send({
+      type: 'metro_robbery_complete',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        lootAmount,
+      },
+    });
+    fetch(`/api/metro-rooms/${this.currentRoom.code}/robbery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId: this.localPlayerId, action: 'complete', lootAmount }),
+    }).catch(() => {});
+  }
+
+  public notifyMetroRobberyAbort() {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) return;
+    this.send({
+      type: 'metro_robbery_abort',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+      },
+    });
+    fetch(`/api/metro-rooms/${this.currentRoom.code}/robbery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId: this.localPlayerId, action: 'abort' }),
+    }).catch(() => {});
+  }
+
+  public notifyMetroRobberyLaundered(lootAmount?: number, targetName?: string) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) return;
+    this.send({
+      type: 'metro_robbery_laundered',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        lootAmount,
+        targetName,
+      },
+    });
+    fetch(`/api/metro-rooms/${this.currentRoom.code}/robbery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playerId: this.localPlayerId,
+        action: 'laundered',
+        lootAmount,
+        targetName,
+      }),
+    }).catch(() => {});
+  }
+
+  public async crewAction(
+    action: 'create' | 'join' | 'leave',
+    opts?: { crewId?: string; crewName?: string; targetPlayerId?: string }
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) {
+      return { success: false, error: 'Not connected to a Metro City server.' };
+    }
+    this.send({
+      type: 'metro_crew_action',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        action,
+        ...opts,
+      },
+    });
+    try {
+      const res = await fetch(`/api/metro-rooms/${this.currentRoom.code}/crew`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId: this.localPlayerId, action, ...opts }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data?.error || 'Could not update crew.' };
+      }
+      if (data.room) {
+        this.currentRoom = data.room;
+        this.notifyRoom();
+      }
+      return { success: true };
+    } catch {
+      return { success: true };
+    }
+  }
+
+  public sendCrewInvite(targetPlayerId: string) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) return;
+    this.send({
+      type: 'metro_crew_invite',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        targetPlayerId,
+      },
+    });
+  }
+
+  public async acceptCrewInvite(fromPlayerId: string, crewId?: string): Promise<{ success: boolean; error?: string }> {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) {
+      return { success: false, error: 'Not connected to a Metro City server.' };
+    }
+    this.send({
+      type: 'metro_crew_accept',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        fromPlayerId,
+        crewId,
+      },
+    });
+    return this.crewAction('join', { crewId, targetPlayerId: fromPlayerId });
+  }
+
+  public async attemptMetroArrest(
+    targetPlayerId: string
+  ): Promise<{ success: boolean; error?: string; arrest?: MetroArrestEvent }> {
+    if (!this.currentRoom || this.currentRoom.mode !== 'metro_city' || !this.localPlayerId) {
+      return { success: false, error: 'Not connected to a Metro City multiplayer server.' };
+    }
+    const arrestClientId = `arr_${this.localPlayerId}_${targetPlayerId}_${Date.now()}`;
+    try {
+      const res = await fetch(`/api/metro-rooms/${this.currentRoom.code}/arrest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playerId: this.localPlayerId,
+          targetPlayerId,
+          arrestClientId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        const err = data?.error || 'Could not arrest suspect.';
+        this.metroArrestDeniedListeners.forEach((cb) => cb(err));
+        return { success: false, error: err };
+      }
+      if (data.arrest) {
+        this.emitMetroArrest(data.arrest as MetroArrestEvent);
+      }
+      return { success: true, arrest: data.arrest };
+    } catch {
+      this.send({
+        type: 'metro_arrest_attempt',
+        payload: {
+          code: this.currentRoom.code,
+          playerId: this.localPlayerId,
+          targetPlayerId,
+          arrestClientId,
+        },
+      });
+      return { success: true };
+    }
+  }
+
+  // =========================================================================
+  // ROBBER ARENA MULTIPLAYER CLIENT METHODS (1v1 Duel & Solos FFA)
+  // =========================================================================
+  public async listHeistRooms(): Promise<RoomPublicState[]> {
+    try {
+      const res = await fetch('/api/heist-rooms');
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.rooms)) {
+          return data.rooms;
+        }
+      }
+    } catch {}
+    return [];
+  }
+
+  public async hostHeistRoom(
+    params: CreateHeistRoomParams
+  ): Promise<{ success: boolean; code?: string; room?: RoomPublicState; error?: string }> {
+    await this.connect();
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const wsRes = await new Promise<{ success: boolean; code?: string; room?: RoomPublicState; error?: string }>((resolve) => {
+        let done = false;
+        const onRoom = (room: RoomPublicState | null) => {
+          if (!done && room && room.code && room.mode === 'heist_arena') {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            this.startPolling(room.code);
+            resolve({ success: true, code: room.code, room });
+          }
+        };
+        const onErr = (err: string) => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: err });
+          }
+        };
+        this.listeners.add(onRoom);
+        this.errorListeners.add(onErr);
+        this.send({ type: 'heist_create_room', payload: params });
+        setTimeout(() => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: 'timeout' });
+          }
+        }, 1600);
+      });
+      if (wsRes.success) return wsRes;
+    }
+
+    try {
+      const res = await fetch('/api/heist-rooms/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.success && data.room) {
+          this.activeMode = 'server';
+          this.currentRoom = data.room;
+          this.localPlayerId = data.playerId || data.yourId;
+          this.notifyRoom();
+          this.startPolling(data.room.code);
+          this.bindSocketToCurrentRoom();
+          return { success: true, code: data.room.code, room: data.room };
+        }
+      }
+    } catch {}
+    return { success: false, error: 'Could not reach Combat Arena server.' };
+  }
+
+  public async joinHeistRoom(
+    params: JoinHeistRoomParams
+  ): Promise<{ success: boolean; room?: RoomPublicState; error?: string }> {
+    const cleanCode = String(params.code || '').trim().toUpperCase();
+    if (!cleanCode || cleanCode.length !== 4) {
+      return { success: false, error: 'Please enter a valid 4-digit arena code.' };
+    }
+    await this.connect();
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const wsRes = await new Promise<{ success: boolean; room?: RoomPublicState; error?: string }>((resolve) => {
+        let done = false;
+        const onRoom = (room: RoomPublicState | null) => {
+          if (!done && room && room.code === cleanCode && room.mode === 'heist_arena') {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            this.startPolling(cleanCode);
+            resolve({ success: true, room });
+          }
+        };
+        const onErr = (err: string) => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: err });
+          }
+        };
+        this.listeners.add(onRoom);
+        this.errorListeners.add(onErr);
+        this.send({ type: 'heist_join_room', payload: { ...params, code: cleanCode } });
+        setTimeout(() => {
+          if (!done) {
+            done = true;
+            this.listeners.delete(onRoom);
+            this.errorListeners.delete(onErr);
+            resolve({ success: false, error: 'timeout' });
+          }
+        }, 1600);
+      });
+      if (wsRes.success) return wsRes;
+      if (wsRes.error && wsRes.error !== 'timeout') return wsRes;
+    }
+
+    try {
+      const res = await fetch('/api/heist-rooms/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...params, code: cleanCode }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        if (res.ok && data.success && data.room) {
+          this.activeMode = 'server';
+          this.currentRoom = data.room;
+          this.localPlayerId = data.playerId || data.yourId;
+          this.notifyRoom();
+          this.startPolling(cleanCode);
+          this.bindSocketToCurrentRoom();
+          return { success: true, room: data.room };
+        }
+        return { success: false, error: data.error || `Arena #${cleanCode} not found.` };
+      }
+    } catch {}
+    return { success: false, error: `Could not connect to Arena #${cleanCode}.` };
+  }
+
+  public async quickJoinHeistRoom(
+    params: Partial<CreateHeistRoomParams> & { style: HeistArenaStyle; player: { name: string } }
+  ): Promise<{ success: boolean; room?: RoomPublicState; isNew?: boolean; error?: string }> {
+    await this.connect();
+    try {
+      const res = await fetch('/api/heist-rooms/quick-join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data.success && data.room) {
+          this.activeMode = 'server';
+          this.currentRoom = data.room;
+          this.localPlayerId = data.playerId || data.yourId;
+          this.notifyRoom();
+          this.startPolling(data.room.code);
+          this.bindSocketToCurrentRoom();
+          return { success: true, room: data.room, isNew: Boolean(data.isNew) };
+        }
+      }
+    } catch {}
+    return { success: false, error: 'Quick Play failed — could not reach Combat Arena server.' };
+  }
+
+  public updateHeistConfig(cfg: Partial<CreateHeistRoomParams>) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_update_config',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, ...cfg },
+    });
+  }
+
+  public toggleHeistReady(isReady?: boolean) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_toggle_ready',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, isReady },
+    });
+  }
+
+  public async startHeistMatch(opts: {
+    vaults: Array<{ id: string; floor: number; label: string; cashShare: number }>;
+    bots: Array<{ id: number; floor: number }>;
+  }): Promise<{ success: boolean; error?: string }> {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) {
+      return { success: false, error: 'Not in a Combat Arena lobby.' };
+    }
+    this.send({
+      type: 'heist_start_match',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, ...opts },
+    });
+    try {
+      const res = await fetch(`/api/heist-rooms/${this.currentRoom.code}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId: this.localPlayerId, ...opts }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data?.error || 'Could not start Arena match.' };
+      }
+      if (data.room) {
+        this.currentRoom = data.room;
+        this.notifyRoom();
+      }
+      return { success: true };
+    } catch {
+      return { success: true };
+    }
+  }
+
+  public async rematchHeist(opts?: {
+    immediateStart?: boolean;
+    vaults?: Array<{ id: string; floor: number; label: string; cashShare: number }>;
+    bots?: Array<{ id: number; floor: number }>;
+  }): Promise<{ success: boolean; error?: string }> {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) {
+      return { success: false, error: 'Not in a Combat Arena room.' };
+    }
+    this.send({
+      type: 'heist_rematch',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, ...(opts || {}) },
+    });
+    try {
+      const res = await fetch(`/api/heist-rooms/${this.currentRoom.code}/rematch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerId: this.localPlayerId, ...(opts || {}) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data?.error || 'Could not rematch.' };
+      }
+      if (data.room) {
+        this.currentRoom = data.room;
+        this.notifyRoom();
+      }
+      return { success: true };
+    } catch {
+      return { success: true };
+    }
+  }
+
+  public sendHeistPlayerState(state: {
+    floor: number;
+    x: number;
+    y: number;
+    aimAngle: number;
+    walkCycle: number;
+  }) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    const now = Date.now();
+    if (now - this.lastHeistTelemetryPost < 45) return;
+    this.lastHeistTelemetryPost = now;
+    this.send({
+      type: 'heist_player_state',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, ...state },
+    });
+  }
+
+  public sendHeistShoot(shot: { floor: number; x: number; y: number; vx: number; vy: number }) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_shoot',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, ...shot },
+    });
+  }
+
+  public sendHeistHitPlayer(targetPlayerId: string, damage: number = 25) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_hit_player',
+      payload: {
+        code: this.currentRoom.code,
+        playerId: this.localPlayerId,
+        targetPlayerId,
+        damage,
+      },
+    });
+  }
+
+  public sendHeistBotKill(botId: number) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_bot_kill',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, botId },
+    });
+  }
+
+  public sendHeistClaimVault(vaultId: string) {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_claim_vault',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId, vaultId },
+    });
+  }
+
+  public sendHeistExtractWin() {
+    if (!this.currentRoom || this.currentRoom.mode !== 'heist_arena' || !this.localPlayerId) return;
+    this.send({
+      type: 'heist_extract_win',
+      payload: { code: this.currentRoom.code, playerId: this.localPlayerId },
+    });
   }
 
   private send(msg: any) {
@@ -1124,6 +2394,101 @@ export class MultiplayerService {
   public onTelemetry(cb: (sync: { playerId: string; progress: number; lap: number; speedKmh: number; lateralOffset: number; position: number; x?: number; y?: number; z?: number; heading?: number }) => void) {
     this.telemetryListeners.add(cb);
     return () => this.telemetryListeners.delete(cb);
+  }
+
+  public onMetroPeerState(cb: (peer: MetroPeerState) => void) {
+    this.metroPeerListeners.add(cb);
+    return () => this.metroPeerListeners.delete(cb);
+  }
+
+  public onMetroPeerLeft(cb: (playerId: string) => void) {
+    this.metroPeerLeftListeners.add(cb);
+    return () => this.metroPeerLeftListeners.delete(cb);
+  }
+
+  public onMetroRobberyAlert(cb: (alert: MetroRobberyAlert) => void) {
+    this.metroRobberyAlertListeners.add(cb);
+    return () => this.metroRobberyAlertListeners.delete(cb);
+  }
+
+  public onMetroArrest(cb: (ev: MetroArrestEvent) => void) {
+    this.metroArrestListeners.add(cb);
+    return () => this.metroArrestListeners.delete(cb);
+  }
+
+  public onMetroArrestDenied(cb: (message: string) => void) {
+    this.metroArrestDeniedListeners.add(cb);
+    return () => this.metroArrestDeniedListeners.delete(cb);
+  }
+
+  public onMetroHeistPayout(cb: (ev: MetroHeistPayoutEvent) => void) {
+    this.metroHeistPayoutListeners.add(cb);
+    return () => this.metroHeistPayoutListeners.delete(cb);
+  }
+
+  public onMetroCrewInvite(cb: (inv: MetroCrewInviteEvent) => void) {
+    this.metroCrewInviteListeners.add(cb);
+    return () => this.metroCrewInviteListeners.delete(cb);
+  }
+
+  public onHeistMatchStarted(cb: (room: RoomPublicState) => void) {
+    this.heistMatchStartListeners.add(cb);
+    return () => this.heistMatchStartListeners.delete(cb);
+  }
+
+  public onHeistPeerState(cb: (peer: HeistPeerTelemetry) => void) {
+    this.heistPeerStateListeners.add(cb);
+    return () => this.heistPeerStateListeners.delete(cb);
+  }
+
+  public onHeistPeerShoot(cb: (shot: HeistPeerShootEvent) => void) {
+    this.heistPeerShootListeners.add(cb);
+    return () => this.heistPeerShootListeners.delete(cb);
+  }
+
+  public onHeistPeerLeft(cb: (playerId: string) => void) {
+    this.heistPeerLeftListeners.add(cb);
+    return () => this.heistPeerLeftListeners.delete(cb);
+  }
+
+  public onHeistPlayerDamaged(cb: (ev: HeistDamageEvent) => void) {
+    this.heistDamagedListeners.add(cb);
+    return () => this.heistDamagedListeners.delete(cb);
+  }
+
+  public onHeistPlayerEliminated(cb: (ev: HeistEliminationEvent) => void) {
+    this.heistEliminatedListeners.add(cb);
+    return () => this.heistEliminatedListeners.delete(cb);
+  }
+
+  public onHeistPlayerRespawned(cb: (ev: HeistPlayerRespawnedEvent) => void) {
+    this.heistPlayerRespawnedListeners.add(cb);
+    return () => this.heistPlayerRespawnedListeners.delete(cb);
+  }
+
+  public onHeistBotKilled(cb: (ev: { botId: number; floor: number; killerId: string; killerName: string }) => void) {
+    this.heistBotKilledListeners.add(cb);
+    return () => this.heistBotKilledListeners.delete(cb);
+  }
+
+  public onHeistBotRespawned(cb: (ev: HeistBotRespawnedEvent) => void) {
+    this.heistBotRespawnedListeners.add(cb);
+    return () => this.heistBotRespawnedListeners.delete(cb);
+  }
+
+  public onHeistVaultUnlocked(cb: (ev: { vaultId: string; floor: number; label: string }) => void) {
+    this.heistVaultUnlockedListeners.add(cb);
+    return () => this.heistVaultUnlockedListeners.delete(cb);
+  }
+
+  public onHeistVaultClaimed(cb: (ev: { vaultId: string; floor: number; label: string; cashShare: number; claimerId: string; claimerName: string }) => void) {
+    this.heistVaultClaimedListeners.add(cb);
+    return () => this.heistVaultClaimedListeners.delete(cb);
+  }
+
+  public onHeistMatchEnded(cb: (ev: HeistMatchEndedEvent) => void) {
+    this.heistMatchEndedListeners.add(cb);
+    return () => this.heistMatchEndedListeners.delete(cb);
   }
 
   public getRoom(): RoomPublicState | null {

@@ -160,12 +160,96 @@ export interface BuildingFloorplan {
 export interface FloorplanTargetDescriptor {
   id: string;
   name: string;
-  category?: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'SERVICE' | 'POLICE' | 'BUILDING';
+  category?: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'SERVICE' | 'POLICE' | 'BUILDING' | 'ARENA';
   payoutCash: number;
   buildingHeight?: number;
   buildingStories?: number;
   exteriorProfile?: HouseExteriorProfile;
   furnishings?: string[];
+}
+
+export interface CombatArenaMapSpec {
+  id: string;
+  name: string;
+  subtitle: string;
+  sizeLabel: string;
+  worldWidth: number;
+  worldHeight: number;
+  floorsCount: number;
+  recommendedFor: 'ffa' | '1v1' | 'both';
+  icon: string;
+}
+
+export const ARENA_MAPS_CATALOG: CombatArenaMapSpec[] = [
+  {
+    id: 'arena_neon_warehouse',
+    name: 'Neon Cargo Hangar',
+    subtitle: 'Wide freight yard with steel containers, flank alleys & center combat pit',
+    sizeLabel: '1440×940 · Large FFA',
+    worldWidth: 1440,
+    worldHeight: 940,
+    floorsCount: 1,
+    recommendedFor: 'ffa',
+    icon: '🏭',
+  },
+  {
+    id: 'arena_cyber_bunker',
+    name: 'Reactor Bunker Mega',
+    subtitle: 'Huge subterranean facility with shield barriers, twin corridors & reactor ring',
+    sizeLabel: '1520×980 · Mega FFA',
+    worldWidth: 1520,
+    worldHeight: 980,
+    floorsCount: 1,
+    recommendedFor: 'ffa',
+    icon: '☢️',
+  },
+  {
+    id: 'arena_foundry',
+    name: 'Ironclad Foundry',
+    subtitle: 'Industrial smelter lanes with corner bastions & crossfire sightlines',
+    sizeLabel: '1400×900 · Large FFA',
+    worldWidth: 1400,
+    worldHeight: 900,
+    floorsCount: 1,
+    recommendedFor: 'ffa',
+    icon: '🔥',
+  },
+  {
+    id: 'arena_metro_terminal',
+    name: 'Subway Concourse 2F',
+    subtitle: 'Two-level transit hub connected by twin staircases for vertical combat',
+    sizeLabel: '1320×880 · 2 Floors',
+    worldWidth: 1320,
+    worldHeight: 880,
+    floorsCount: 2,
+    recommendedFor: 'both',
+    icon: '🚇',
+  },
+  {
+    id: 'arena_rooftop_deck',
+    name: 'Skyline Helipad Deck',
+    subtitle: 'Fast-paced tactical rooftop courtyard tuned for 1v1 Duels & tight FFA',
+    sizeLabel: '1180×780 · Tactical',
+    worldWidth: 1180,
+    worldHeight: 780,
+    floorsCount: 1,
+    recommendedFor: 'both',
+    icon: '🛸',
+  },
+];
+
+export function getAutoArenaNpcCount(map: CombatArenaMapSpec, rankTierIndex = 0): number {
+  const area = map.worldWidth * map.worldHeight;
+  const base =
+    area >= 1400000
+      ? 9
+      : area >= 1250000
+      ? 7
+      : area >= 1100000
+      ? 6
+      : 5;
+  const rankBoost = Math.floor(Math.max(0, rankTierIndex) / 4);
+  return Math.max(4, Math.min(11, base + rankBoost));
 }
 
 export function getPoliceBreachCount(
@@ -4804,7 +4888,319 @@ function applyHouseFurnishings(plan: BuildingFloorplan, furnishings?: string[]):
   return plan;
 }
 
+function generateArenaGridWaypoints(
+  worldW: number,
+  worldH: number,
+  obstacles: WallRect[],
+  stepX = 110,
+  stepY = 100
+): { x: number; y: number }[] {
+  const pts: { x: number; y: number }[] = [];
+  for (let y = 70; y <= worldH - 70; y += stepY) {
+    for (let x = 70; x <= worldW - 70; x += stepX) {
+      let blocked = false;
+      for (const obs of obstacles) {
+        if (
+          x >= obs.x - 18 &&
+          x <= obs.x + obs.w + 18 &&
+          y >= obs.y - 18 &&
+          y <= obs.y + obs.h + 18
+        ) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) pts.push({ x, y });
+    }
+  }
+  return pts;
+}
+
+function buildCombatArenaPlan(target: FloorplanTargetDescriptor): BuildingFloorplan {
+  const spec = ARENA_MAPS_CATALOG.find((m) => m.id === target.id) || ARENA_MAPS_CATALOG[0];
+  const worldW = spec.worldWidth;
+  const worldH = spec.worldHeight;
+
+  if (spec.id === 'arena_metro_terminal') {
+    const f1Obs: WallRect[] = [
+      // Outer perimeter walls
+      { x: 0, y: 0, w: worldW, h: 20, kind: 'wall' },
+      { x: 0, y: worldH - 20, w: worldW, h: 20, kind: 'wall' },
+      { x: 0, y: 0, w: 20, h: worldH, kind: 'wall' },
+      { x: worldW - 20, y: 0, w: 20, h: worldH, kind: 'wall' },
+      // Ticket turnstile dividers & concourse pillars
+      { x: 240, y: 170, w: 150, h: 26, kind: 'vault_wall' },
+      { x: worldW - 390, y: 170, w: 150, h: 26, kind: 'vault_wall' },
+      { x: 240, y: worldH - 196, w: 150, h: 26, kind: 'vault_wall' },
+      { x: worldW - 390, y: worldH - 196, w: 150, h: 26, kind: 'vault_wall' },
+      // Center platform kiosks & pillars
+      { x: worldW * 0.5 - 95, y: worldH * 0.5 - 32, w: 190, h: 64, kind: 'interior_wall' },
+      { x: 470, y: 290, w: 46, h: 46, kind: 'pillar' },
+      { x: worldW - 516, y: 290, w: 46, h: 46, kind: 'pillar' },
+      { x: 470, y: worldH - 336, w: 46, h: 46, kind: 'pillar' },
+      { x: worldW - 516, y: worldH - 336, w: 46, h: 46, kind: 'pillar' },
+      // Side subway car bulkheads
+      { x: 110, y: worldH * 0.5 - 90, w: 34, h: 180, kind: 'cooler' },
+      { x: worldW - 144, y: worldH * 0.5 - 90, w: 34, h: 180, kind: 'cooler' },
+    ];
+    const f2Obs: WallRect[] = [
+      { x: 0, y: 0, w: worldW, h: 20, kind: 'wall' },
+      { x: 0, y: worldH - 20, w: worldW, h: 20, kind: 'wall' },
+      { x: 0, y: 0, w: 20, h: worldH, kind: 'wall' },
+      { x: worldW - 20, y: 0, w: 20, h: worldH, kind: 'wall' },
+      // Upper mezzanine balcony cover
+      { x: 300, y: 220, w: 140, h: 28, kind: 'interior_wall' },
+      { x: worldW - 440, y: 220, w: 140, h: 28, kind: 'interior_wall' },
+      { x: 300, y: worldH - 248, w: 140, h: 28, kind: 'interior_wall' },
+      { x: worldW - 440, y: worldH - 248, w: 140, h: 28, kind: 'interior_wall' },
+      { x: worldW * 0.5 - 28, y: 210, w: 56, h: 110, kind: 'pillar' },
+      { x: worldW * 0.5 - 28, y: worldH - 320, w: 56, h: 110, kind: 'pillar' },
+    ];
+    const f1Stairs: StairPortal[] = [
+      { x: 110, y: 80, w: 64, h: 54, targetFloor: 2, exitX: 142, exitY: 165, dir: 'up', label: '2F MEZZ' },
+      { x: worldW - 174, y: worldH - 134, w: 64, h: 54, targetFloor: 2, exitX: worldW - 142, exitY: worldH - 165, dir: 'up', label: '2F MEZZ' },
+    ];
+    const f2Stairs: StairPortal[] = [
+      { x: 110, y: 80, w: 64, h: 54, targetFloor: 1, exitX: 142, exitY: 165, dir: 'down', label: '1F TRACKS' },
+      { x: worldW - 174, y: worldH - 134, w: 64, h: 54, targetFloor: 1, exitX: worldW - 142, exitY: worldH - 165, dir: 'down', label: '1F TRACKS' },
+    ];
+    return {
+      id: spec.id,
+      archetypeLabel: 'COMBAT ARENA · 2-FLOOR TRANSIT',
+      worldWidth: worldW,
+      worldHeight: worldH,
+      availableFloors: [1, 2],
+      floorsById: {
+        1: {
+          floorId: 1,
+          floorName: '1F CONCOURSE',
+          playableZones: [{ x: 20, y: 20, w: worldW - 40, h: worldH - 40 }],
+          rugs: [{ x: 260, y: 210, w: worldW - 520, h: worldH - 420, color: '#0f172a', borderColor: '#38bdf8' }],
+          decors: [],
+          obstacles: f1Obs,
+          waypoints: generateArenaGridWaypoints(worldW, worldH, f1Obs, 120, 105),
+          stairs: f1Stairs,
+          npcs: [],
+          activities: [],
+        },
+        2: {
+          floorId: 2,
+          floorName: '2F OVERPASS',
+          playableZones: [{ x: 20, y: 20, w: worldW - 40, h: worldH - 40 }],
+          rugs: [{ x: 320, y: 240, w: worldW - 640, h: worldH - 480, color: '#111827', borderColor: '#facc15' }],
+          decors: [],
+          obstacles: f2Obs,
+          waypoints: generateArenaGridWaypoints(worldW, worldH, f2Obs, 120, 105),
+          stairs: f2Stairs,
+          npcs: [],
+          activities: [],
+        },
+      },
+      playerSpawn: { floor: 1, x: 180, y: worldH * 0.5 },
+      entryDoorRect: { x: -200, y: -200, w: 40, h: 20 },
+      vaults: [],
+      botSpawns: [],
+      policeBreachCount: 0,
+      theme: {
+        exteriorBg: '#09090b',
+        floorTileA: '#18181b',
+        floorTileB: '#1f2937',
+        tileSize: 44,
+        vaultTileA: '#1e293b',
+        vaultTileB: '#0f172a',
+        wallFill: '#0f172a',
+        wallStroke: '#38bdf8',
+        interiorWallFill: '#334155',
+        interiorWallStroke: '#64748b',
+        counterWood: '#475569',
+        counterTop: '#94a3b8',
+        accentColor: '#38bdf8',
+        lootVisual: 'tech_gear',
+        vaultLabel: 'ARENA',
+        tierBadge: '2-FLOOR ARENA',
+      },
+    };
+  }
+
+  // Single-floor big tactical arena maps tailored per ID
+  let obstacles: WallRect[] = [
+    { x: 0, y: 0, w: worldW, h: 20, kind: 'wall' },
+    { x: 0, y: worldH - 20, w: worldW, h: 20, kind: 'wall' },
+    { x: 0, y: 0, w: 20, h: worldH, kind: 'wall' },
+    { x: worldW - 20, y: 0, w: 20, h: worldH, kind: 'wall' },
+  ];
+
+  let theme: BuildingFloorplan['theme'] = {
+    exteriorBg: '#09090b',
+    floorTileA: '#18181b',
+    floorTileB: '#20222a',
+    tileSize: 48,
+    vaultTileA: '#18181b',
+    vaultTileB: '#20222a',
+    wallFill: '#0f172a',
+    wallStroke: '#facc15',
+    interiorWallFill: '#334155',
+    interiorWallStroke: '#f59e0b',
+    counterWood: '#78350f',
+    counterTop: '#d97706',
+    accentColor: '#facc15',
+    lootVisual: 'tech_gear',
+    vaultLabel: 'ARENA',
+    tierBadge: 'COMBAT ARENA',
+  };
+
+  const botSpawns: Array<{ floor: HeistFloorId; x: number; y: number; role: 'GUARD' | 'CAPTAIN' }> = [];
+
+  if (spec.id === 'arena_cyber_bunker') {
+    obstacles = obstacles.concat([
+      // 4 Symmetrical Bunker Bastions
+      { x: 220, y: 165, w: 160, h: 32, kind: 'vault_wall' },
+      { x: 220, y: 165, w: 32, h: 150, kind: 'vault_wall' },
+      { x: worldW - 380, y: 165, w: 160, h: 32, kind: 'vault_wall' },
+      { x: worldW - 252, y: 165, w: 32, h: 150, kind: 'vault_wall' },
+      { x: 220, y: worldH - 197, w: 160, h: 32, kind: 'vault_wall' },
+      { x: 220, y: worldH - 315, w: 32, h: 150, kind: 'vault_wall' },
+      { x: worldW - 380, y: worldH - 197, w: 160, h: 32, kind: 'vault_wall' },
+      { x: worldW - 252, y: worldH - 315, w: 32, h: 150, kind: 'vault_wall' },
+      // Central Reactor Shield Ring
+      { x: worldW * 0.5 - 120, y: worldH * 0.5 - 120, w: 72, h: 28, kind: 'interior_wall' },
+      { x: worldW * 0.5 + 48, y: worldH * 0.5 - 120, w: 72, h: 28, kind: 'interior_wall' },
+      { x: worldW * 0.5 - 120, y: worldH * 0.5 + 92, w: 72, h: 28, kind: 'interior_wall' },
+      { x: worldW * 0.5 + 48, y: worldH * 0.5 + 92, w: 72, h: 28, kind: 'interior_wall' },
+      { x: worldW * 0.5 - 32, y: worldH * 0.5 - 32, w: 64, h: 64, kind: 'pillar' },
+      // Outer Flank Pillars & Server Racks
+      { x: 510, y: 260, w: 48, h: 48, kind: 'pillar' },
+      { x: worldW - 558, y: 260, w: 48, h: 48, kind: 'pillar' },
+      { x: 510, y: worldH - 308, w: 48, h: 48, kind: 'pillar' },
+      { x: worldW - 558, y: worldH - 308, w: 48, h: 48, kind: 'pillar' },
+      { x: 110, y: worldH * 0.5 - 80, w: 40, h: 160, kind: 'cooler' },
+      { x: worldW - 150, y: worldH * 0.5 - 80, w: 40, h: 160, kind: 'cooler' },
+    ]);
+    theme = {
+      ...theme,
+      floorTileA: '#111827',
+      floorTileB: '#0f172a',
+      wallStroke: '#22d3ee',
+      interiorWallFill: '#1e293b',
+      interiorWallStroke: '#06b6d4',
+      accentColor: '#22d3ee',
+    };
+  } else if (spec.id === 'arena_foundry') {
+    obstacles = obstacles.concat([
+      // Smelter vats & steel beams
+      { x: 240, y: 200, w: 90, h: 90, kind: 'interior_wall' },
+      { x: worldW - 330, y: 200, w: 90, h: 90, kind: 'interior_wall' },
+      { x: 240, y: worldH - 290, w: 90, h: 90, kind: 'interior_wall' },
+      { x: worldW - 330, y: worldH - 290, w: 90, h: 90, kind: 'interior_wall' },
+      // Midfield staggered cover walls
+      { x: worldW * 0.5 - 160, y: worldH * 0.5 - 24, w: 110, h: 48, kind: 'vault_wall' },
+      { x: worldW * 0.5 + 50, y: worldH * 0.5 - 24, w: 110, h: 48, kind: 'vault_wall' },
+      { x: worldW * 0.5 - 24, y: 145, w: 48, h: 120, kind: 'pillar' },
+      { x: worldW * 0.5 - 24, y: worldH - 265, w: 48, h: 120, kind: 'pillar' },
+      // Side crates
+      { x: 470, y: 170, w: 68, h: 36, kind: 'shelf' },
+      { x: worldW - 538, y: 170, w: 68, h: 36, kind: 'shelf' },
+      { x: 470, y: worldH - 206, w: 68, h: 36, kind: 'shelf' },
+      { x: worldW - 538, y: worldH - 206, w: 68, h: 36, kind: 'shelf' },
+    ]);
+    theme = {
+      ...theme,
+      floorTileA: '#1c1917',
+      floorTileB: '#26211e',
+      wallStroke: '#f97316',
+      interiorWallFill: '#44403c',
+      interiorWallStroke: '#fb923c',
+      accentColor: '#f97316',
+    };
+  } else if (spec.id === 'arena_rooftop_deck') {
+    obstacles = obstacles.concat([
+      // Clean symmetrical helipad cover for 1v1 or tight FFA
+      { x: 220, y: 180, w: 42, h: 130, kind: 'interior_wall' },
+      { x: worldW - 262, y: 180, w: 42, h: 130, kind: 'interior_wall' },
+      { x: 220, y: worldH - 310, w: 42, h: 130, kind: 'interior_wall' },
+      { x: worldW - 262, y: worldH - 310, w: 42, h: 130, kind: 'interior_wall' },
+      { x: worldW * 0.5 - 110, y: 165, w: 220, h: 28, kind: 'vault_wall' },
+      { x: worldW * 0.5 - 110, y: worldH - 193, w: 220, h: 28, kind: 'vault_wall' },
+      { x: worldW * 0.5 - 28, y: worldH * 0.5 - 28, w: 56, h: 56, kind: 'pillar' },
+      { x: 390, y: worldH * 0.5 - 22, w: 44, h: 44, kind: 'pillar' },
+      { x: worldW - 434, y: worldH * 0.5 - 22, w: 44, h: 44, kind: 'pillar' },
+    ]);
+    theme = {
+      ...theme,
+      floorTileA: '#1e293b',
+      floorTileB: '#253247',
+      wallStroke: '#34d399',
+      interiorWallFill: '#334155',
+      interiorWallStroke: '#34d399',
+      accentColor: '#34d399',
+    };
+  } else {
+    // Default: Neon Cargo Hangar (1440 x 940)
+    obstacles = obstacles.concat([
+      // Cargo containers (left, right, upper, lower)
+      { x: 185, y: 165, w: 170, h: 44, kind: 'vault_wall' },
+      { x: worldW - 355, y: 165, w: 170, h: 44, kind: 'vault_wall' },
+      { x: 185, y: worldH - 209, w: 170, h: 44, kind: 'vault_wall' },
+      { x: worldW - 355, y: worldH - 209, w: 170, h: 44, kind: 'vault_wall' },
+      // Vertical freight containers creating flank lanes
+      { x: 155, y: worldH * 0.5 - 95, w: 46, h: 190, kind: 'interior_wall' },
+      { x: worldW - 201, y: worldH * 0.5 - 95, w: 46, h: 190, kind: 'interior_wall' },
+      // Center combat arena cover pillars & crates
+      { x: worldW * 0.5 - 155, y: worldH * 0.5 - 115, w: 54, h: 54, kind: 'pillar' },
+      { x: worldW * 0.5 + 101, y: worldH * 0.5 - 115, w: 54, h: 54, kind: 'pillar' },
+      { x: worldW * 0.5 - 155, y: worldH * 0.5 + 61, w: 54, h: 54, kind: 'pillar' },
+      { x: worldW * 0.5 + 101, y: worldH * 0.5 + 61, w: 54, h: 54, kind: 'pillar' },
+      { x: worldW * 0.5 - 70, y: worldH * 0.5 - 24, w: 140, h: 48, kind: 'shelf' },
+      // Mid-lane tactical crates
+      { x: 470, y: 250, w: 72, h: 36, kind: 'table' },
+      { x: worldW - 542, y: 250, w: 72, h: 36, kind: 'table' },
+      { x: 470, y: worldH - 286, w: 72, h: 36, kind: 'table' },
+      { x: worldW - 542, y: worldH - 286, w: 72, h: 36, kind: 'table' },
+    ]);
+  }
+
+  return {
+    id: spec.id,
+    archetypeLabel: `COMBAT ARENA · ${spec.sizeLabel.toUpperCase()}`,
+    worldWidth: worldW,
+    worldHeight: worldH,
+    availableFloors: [1],
+    floorsById: {
+      1: {
+        floorId: 1,
+        floorName: `${spec.name.toUpperCase()}`,
+        playableZones: [{ x: 20, y: 20, w: worldW - 40, h: worldH - 40 }],
+        rugs: [
+          {
+            x: worldW * 0.5 - 240,
+            y: worldH * 0.5 - 165,
+            w: 480,
+            h: 330,
+            color: 'rgba(15, 23, 42, 0.45)',
+            borderColor: theme.accentColor,
+          },
+        ],
+        decors: [],
+        obstacles,
+        waypoints: generateArenaGridWaypoints(worldW, worldH, obstacles, 115, 105),
+        stairs: [],
+        npcs: [],
+        activities: [],
+      },
+    },
+    playerSpawn: { floor: 1, x: 105, y: worldH - 110 },
+    entryDoorRect: { x: -200, y: -200, w: 40, h: 20 },
+    vaults: [],
+    botSpawns,
+    policeBreachCount: 0,
+    theme,
+  };
+}
+
 export function buildBuildingFloorplan(target: FloorplanTargetDescriptor): BuildingFloorplan {
+  if (target.category === 'ARENA' || target.id.startsWith('arena_')) {
+    return buildCombatArenaPlan(target);
+  }
   if (target.category === 'SERVICE' || target.id.startsWith('svc_')) {
     return buildServiceStationPlan(target.id, target.name);
   }
@@ -4857,3 +5253,220 @@ export function buildBuildingFloorplan(target: FloorplanTargetDescriptor): Build
   }
   return applyHouseFurnishings(housePlan, target.furnishings);
 }
+
+export function getHeistBotCountForPayout(payoutCash: number, maxAvailable: number): number {
+  let count = 2;
+  if (payoutCash >= 45000) count = 8;
+  else if (payoutCash >= 30000) count = 6;
+  else if (payoutCash >= 22000) count = 5;
+  else if (payoutCash >= 15000) count = 4;
+  else if (payoutCash >= 10000) count = 3;
+  return Math.min(maxAvailable, count);
+}
+
+export function selectHeistBotSpawns(
+  floorplan: BuildingFloorplan,
+  payoutCash: number,
+  enabled: boolean
+): Array<{ id: number; floor: HeistFloorId; x: number; y: number; role: 'GUARD' | 'CAPTAIN' }> {
+  if (!enabled || floorplan.botSpawns.length === 0 || floorplan.id.startsWith('arena_') || floorplan.vaults.length === 0) {
+    return [];
+  }
+  const desired = getHeistBotCountForPayout(payoutCash, floorplan.botSpawns.length);
+  let chosen = floorplan.botSpawns;
+  if (floorplan.vaults.length > 1) {
+    const picked: typeof chosen = [];
+    const usedIdx = new Set<number>();
+    for (const v of floorplan.vaults) {
+      const idx = floorplan.botSpawns.findIndex((b, i) => !usedIdx.has(i) && b.floor === v.floor);
+      if (idx !== -1) {
+        usedIdx.add(idx);
+        picked.push(floorplan.botSpawns[idx]);
+      }
+    }
+    for (let i = 0; i < floorplan.botSpawns.length && picked.length < desired; i++) {
+      if (!usedIdx.has(i)) {
+        usedIdx.add(i);
+        picked.push(floorplan.botSpawns[i]);
+      }
+    }
+    chosen = picked;
+  } else {
+    chosen = floorplan.botSpawns.slice(0, desired);
+  }
+  return chosen.map((sp, idx) => ({
+    id: idx + 1,
+    floor: sp.floor,
+    x: sp.x,
+    y: sp.y,
+    role: sp.role,
+  }));
+}
+
+export function buildHeistArenaSeedPayload(
+  descriptor: FloorplanTargetDescriptor,
+  botsEnabled: boolean
+): {
+  vaults: Array<{ id: string; floor: number; label: string; cashShare: number }>;
+  bots: Array<{ id: number; floor: number }>;
+} {
+  if (descriptor.category === 'ARENA' || descriptor.id.startsWith('arena_')) {
+    return { vaults: [], bots: [] };
+  }
+  const plan = buildBuildingFloorplan(descriptor);
+  const selectedBots = selectHeistBotSpawns(plan, descriptor.payoutCash, botsEnabled);
+  return {
+    vaults: plan.vaults.map((v) => ({
+      id: v.id,
+      floor: v.floor,
+      label: v.label,
+      cashShare: v.cashShare,
+    })),
+    bots: selectedBots.map((b) => ({
+      id: b.id,
+      floor: b.floor,
+    })),
+  };
+}
+
+export function computeSafeArenaRespawnPoint(
+  floorplan: BuildingFloorplan,
+  avoidEntities: Array<{ floor: number; x: number; y: number }>,
+  preferredSlot = 0
+): { floor: HeistFloorId; x: number; y: number } {
+  const worldW = floorplan.worldWidth ?? 800;
+  const worldH = floorplan.worldHeight ?? 520;
+  const r = 16;
+  const candidates: Array<{ floor: HeistFloorId; x: number; y: number; minEnemyDist: number }> = [];
+
+  for (const fl of floorplan.availableFloors) {
+    const fd = floorplan.floorsById[fl];
+    if (!fd) continue;
+    for (let fy = 0.14; fy <= 0.88; fy += 0.18) {
+      for (let fx = 0.10; fx <= 0.90; fx += 0.16) {
+        const px = Math.round(worldW * fx);
+        const py = Math.round(worldH * fy);
+        const inside = fd.playableZones.some(
+          (z) => px >= z.x + r + 8 && px <= z.x + z.w - r - 8 && py >= z.y + r + 8 && py <= z.y + z.h - r - 8
+        );
+        if (!inside) continue;
+        let blocked = false;
+        for (const obs of fd.obstacles) {
+          const cx = Math.max(obs.x, Math.min(px, obs.x + obs.w));
+          const cy = Math.max(obs.y, Math.min(py, obs.y + obs.h));
+          if ((px - cx) * (px - cx) + (py - cy) * (py - cy) < (r + 10) * (r + 10)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+        let minDist = Infinity;
+        for (const en of avoidEntities) {
+          if (en.floor !== fl) continue;
+          const d = Math.hypot(en.x - px, en.y - py);
+          if (d < minDist) minDist = d;
+        }
+        candidates.push({ floor: fl, x: px, y: py, minEnemyDist: minDist });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return computeHeistArenaSpawnPoint(floorplan, preferredSlot, 8);
+  }
+  candidates.sort((a, b) => b.minEnemyDist - a.minEnemyDist);
+  const topPool = candidates.slice(0, Math.min(4, candidates.length));
+  const picked = topPool[Math.abs(preferredSlot) % topPool.length];
+  return { floor: picked.floor, x: picked.x, y: picked.y };
+}
+
+export function computeHeistArenaSpawnPoint(
+  floorplan: BuildingFloorplan,
+  spawnSlot: number,
+  playerCount: number
+): { floor: HeistFloorId; x: number; y: number } {
+  const spawnFloorId = floorplan.playerSpawn.floor ?? 1;
+  const floorData =
+    floorplan.floorsById[spawnFloorId] ||
+    floorplan.floorsById[1] ||
+    Object.values(floorplan.floorsById)[0];
+  if (!floorData) {
+    return { floor: spawnFloorId, x: floorplan.playerSpawn.x, y: floorplan.playerSpawn.y };
+  }
+
+  const worldW = floorplan.worldWidth ?? 800;
+  const worldH = floorplan.worldHeight ?? 520;
+  const r = 16;
+
+  const isPointClear = (px: number, py: number): boolean => {
+    if (px < 36 || px > worldW - 36 || py < 32 || py > worldH - 32) return false;
+    const insidePlayable = floorData.playableZones.some(
+      (z) => px >= z.x + r && px <= z.x + z.w - r && py >= z.y + r && py <= z.y + z.h - r
+    );
+    if (!insidePlayable) return false;
+    for (const obs of floorData.obstacles) {
+      const cx = Math.max(obs.x, Math.min(px, obs.x + obs.w));
+      const cy = Math.max(obs.y, Math.min(py, obs.y + obs.h));
+      if ((px - cx) * (px - cx) + (py - cy) * (py - cy) < (r + 4) * (r + 4)) return false;
+    }
+    for (const v of floorplan.vaults) {
+      if (v.floor !== spawnFloorId) continue;
+      const cx = Math.max(v.doorRect.x, Math.min(px, v.doorRect.x + v.doorRect.w));
+      const cy = Math.max(v.doorRect.y, Math.min(py, v.doorRect.y + v.doorRect.h));
+      if ((px - cx) * (px - cx) + (py - cy) * (py - cy) < (r + 8) * (r + 8)) return false;
+    }
+    return true;
+  };
+
+  // Generate candidate spawn spots across Floor 1 (skipping locked vault interiors near top walls)
+  const candidates: Array<{ x: number; y: number }> = [];
+  const mainZone =
+    floorData.playableZones.slice().sort((a, b) => b.w * b.h - a.w * a.h)[0] ||
+    { x: 40, y: 120, w: worldW - 80, h: worldH - 160 };
+
+  // Prefer left/right symmetrical duel positions for slot 0 vs 1, then spread across bottom/mid/upper aisles
+  const anchors: Array<[number, number]> = [
+    [0.14, 0.82],
+    [0.86, 0.82],
+    [0.14, 0.42],
+    [0.86, 0.42],
+    [0.50, 0.86],
+    [0.32, 0.62],
+    [0.68, 0.62],
+    [0.50, 0.44],
+    [0.24, 0.28],
+    [0.76, 0.28],
+    [0.36, 0.84],
+    [0.64, 0.84],
+    [0.22, 0.56],
+    [0.78, 0.56],
+    [0.42, 0.34],
+    [0.58, 0.34],
+  ];
+
+  for (const [fx, fy] of anchors) {
+    const cx = mainZone.x + mainZone.w * fx;
+    const cy = mainZone.y + mainZone.h * fy;
+    if (isPointClear(cx, cy)) {
+      candidates.push({ x: Math.round(cx), y: Math.round(cy) });
+    }
+  }
+
+  // Fallback grid scan if fewer candidates than max players
+  if (candidates.length < Math.max(4, playerCount)) {
+    for (let gy = mainZone.y + mainZone.h - 44; gy >= mainZone.y + 40; gy -= 54) {
+      for (let gx = mainZone.x + 48; gx <= mainZone.x + mainZone.w - 48; gx += 68) {
+        if (isPointClear(gx, gy)) {
+          candidates.push({ x: Math.round(gx), y: Math.round(gy) });
+        }
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { floor: spawnFloorId, x: floorplan.playerSpawn.x, y: floorplan.playerSpawn.y };
+  }
+  const chosen = candidates[Math.abs(spawnSlot) % candidates.length];
+  return { floor: spawnFloorId, x: chosen.x, y: chosen.y };
+}
+

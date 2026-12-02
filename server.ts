@@ -15,6 +15,48 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
+export type RoomMode = 'f1' | 'metro_city' | 'heist_arena';
+export type MetroServerStyle = 'regular' | 'cops_and_robbers';
+export type HeistArenaStyle = '1v1' | 'solos';
+export type MetroRole = 'cop' | 'civilian' | 'robber';
+
+export interface HeistArenaVaultState {
+  id: string;
+  floor: number;
+  label: string;
+  cashShare: number;
+  unlocked: boolean;
+  lootedBy: string | null;
+  lootedByName: string | null;
+}
+
+export interface HeistArenaBotState {
+  id: number;
+  floor: number;
+  alive: boolean;
+  respawnAt?: number;
+}
+
+export interface HeistArenaState {
+  style: HeistArenaStyle;
+  targetId: string;
+  targetName: string;
+  targetCategory: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'ARENA';
+  payoutCash: number;
+  streetLocation: string;
+  icon: string;
+  botsEnabled: boolean;
+  matchState: 'lobby' | 'playing' | 'finished';
+  roundNumber: number;
+  matchStartedAt: number;
+  roundDurationSec: number;
+  vaults: HeistArenaVaultState[];
+  bots: HeistArenaBotState[];
+  winnerId: string | null;
+  winnerName: string | null;
+  winReason: string | null;
+}
+
 export interface RoomPlayer {
   id: string;
   ws?: WebSocket;
@@ -34,6 +76,49 @@ export interface RoomPlayer {
   finished: boolean;
   finishTime?: number;
   lastActive: number;
+  // Metro City Multiplayer fields
+  role?: MetroRole;
+  streetCarId?: string;
+  trimId?: string;
+  bodyColorHex?: string;
+  x?: number;
+  y?: number;
+  z?: number;
+  heading?: number;
+  isPoliceOnDuty?: boolean;
+  sirenActive?: boolean;
+  isRobbingBank?: boolean;
+  robberyTargetId?: string;
+  robberyTargetName?: string;
+  robberyX?: number;
+  robberyZ?: number;
+  robberyPotentialCash?: number;
+  robberyStartedAt?: number;
+  carryingLoot?: number;
+  wantedStars?: number;
+  isArrested?: boolean;
+  arrestedUntil?: number;
+  arrestsCount?: number;
+  crewId?: string;
+  crewName?: string;
+  // Combat Arena (1v1 & Solos) fields
+  arenaColor?: string;
+  arenaSpawnSlot?: number;
+  arenaFloor?: number;
+  arenaX?: number;
+  arenaY?: number;
+  arenaAimAngle?: number;
+  arenaWalkCycle?: number;
+  arenaHp?: number;
+  arenaMaxHp?: number;
+  arenaAlive?: boolean;
+  arenaKills?: number;
+  arenaDeaths?: number;
+  arenaLootCash?: number;
+  arenaDamageDealt?: number;
+  lastArenaHitRecvAt?: number;
+  arenaRespawnAt?: number;
+  arenaSpawnProtectedUntil?: number;
 }
 
 export interface ChatMessage {
@@ -42,10 +127,18 @@ export interface ChatMessage {
   teamColor: string;
   text: string;
   timestamp: number;
+  role?: MetroRole;
+  isSystem?: boolean;
 }
 
 export interface RoomPublicState {
   code: string;
+  mode: RoomMode;
+  metroStyle?: MetroServerStyle;
+  serverName?: string;
+  isPublic?: boolean;
+  maxPlayers?: number;
+  aiPoliceEnabled?: boolean;
   hostId: string;
   circuitId: string;
   laps: number;
@@ -69,12 +162,56 @@ export interface RoomPublicState {
     position: number;
     finished: boolean;
     finishTime?: number;
+    role?: MetroRole;
+    streetCarId?: string;
+    trimId?: string;
+    bodyColorHex?: string;
+    x?: number;
+    y?: number;
+    z?: number;
+    heading?: number;
+    isPoliceOnDuty?: boolean;
+    sirenActive?: boolean;
+    isRobbingBank?: boolean;
+    robberyTargetId?: string;
+    robberyTargetName?: string;
+    robberyX?: number;
+    robberyZ?: number;
+    robberyPotentialCash?: number;
+    carryingLoot?: number;
+    wantedStars?: number;
+    isArrested?: boolean;
+    arrestedUntil?: number;
+    arrestsCount?: number;
+    crewId?: string;
+    crewName?: string;
+    arenaColor?: string;
+    arenaSpawnSlot?: number;
+    arenaFloor?: number;
+    arenaX?: number;
+    arenaY?: number;
+    arenaAimAngle?: number;
+    arenaWalkCycle?: number;
+    arenaHp?: number;
+    arenaMaxHp?: number;
+    arenaAlive?: boolean;
+    arenaKills?: number;
+    arenaDeaths?: number;
+    arenaLootCash?: number;
+    arenaDamageDealt?: number;
   }[];
+  heistArena?: HeistArenaState;
   createdAt: number;
 }
 
 interface Room {
   code: string;
+  mode: RoomMode;
+  metroStyle?: MetroServerStyle;
+  serverName?: string;
+  isPublic: boolean;
+  maxPlayers: number;
+  aiPoliceEnabled: boolean;
   hostId: string;
   circuitId: string;
   laps: number;
@@ -84,6 +221,8 @@ interface Room {
   status: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: Map<string, RoomPlayer>;
   chatMessages: ChatMessage[];
+  processedArrestIds: Set<string>;
+  heistArena?: HeistArenaState;
   createdAt: number;
   lastActive: number;
 }
@@ -101,9 +240,26 @@ function generate4DigitCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
 }
 
+function sanitizePlayerName(raw: any, fallback: string): string {
+  const s = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 28);
+  return s || fallback;
+}
+
+function sanitizeServerName(raw: any, fallback: string): string {
+  const s = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 44);
+  return s || fallback;
+}
+
 function getPublicRoomState(room: Room): RoomPublicState {
+  const now = Date.now();
   return {
     code: room.code,
+    mode: room.mode,
+    metroStyle: room.metroStyle,
+    serverName: room.serverName,
+    isPublic: room.isPublic,
+    maxPlayers: room.maxPlayers,
+    aiPoliceEnabled: room.aiPoliceEnabled,
     hostId: room.hostId,
     circuitId: room.circuitId,
     laps: room.laps,
@@ -112,23 +268,74 @@ function getPublicRoomState(room: Room): RoomPublicState {
     hasTeammates: room.hasTeammates,
     status: room.status,
     createdAt: room.createdAt,
-    players: Array.from(room.players.values()).map((p) => ({
-      id: p.id,
-      name: p.name,
-      carNumber: p.carNumber,
-      teamId: p.teamId,
-      teamColor: p.teamColor,
-      accentColor: p.accentColor,
-      isHost: p.isHost,
-      isReady: p.isReady,
-      gridSlot: p.gridSlot,
-      progress: p.progress,
-      lap: p.lap,
-      speedKmh: p.speedKmh,
-      position: p.position,
-      finished: p.finished,
-      finishTime: p.finishTime,
-    })),
+    players: Array.from(room.players.values()).map((p) => {
+      const stillArrested = Boolean(p.isArrested && p.arrestedUntil && p.arrestedUntil > now);
+      if (p.isArrested && !stillArrested) {
+        p.isArrested = false;
+        p.arrestedUntil = 0;
+      }
+      return {
+        id: p.id,
+        name: p.name,
+        carNumber: p.carNumber,
+        teamId: p.teamId,
+        teamColor: p.teamColor,
+        accentColor: p.accentColor,
+        isHost: p.isHost,
+        isReady: p.isReady,
+        gridSlot: p.gridSlot,
+        progress: p.progress,
+        lap: p.lap,
+        speedKmh: p.speedKmh,
+        position: p.position,
+        finished: p.finished,
+        finishTime: p.finishTime,
+        role: p.role,
+        streetCarId: p.streetCarId,
+        trimId: p.trimId,
+        bodyColorHex: p.bodyColorHex,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        heading: p.heading,
+        isPoliceOnDuty: p.isPoliceOnDuty,
+        sirenActive: p.sirenActive,
+        isRobbingBank: p.isRobbingBank,
+        robberyTargetId: p.robberyTargetId,
+        robberyTargetName: p.robberyTargetName,
+        robberyX: p.robberyX,
+        robberyZ: p.robberyZ,
+        robberyPotentialCash: p.robberyPotentialCash,
+        carryingLoot: p.carryingLoot,
+        wantedStars: p.wantedStars,
+        isArrested: stillArrested,
+        arrestedUntil: stillArrested ? p.arrestedUntil : 0,
+        arrestsCount: p.arrestsCount || 0,
+        crewId: p.crewId,
+        crewName: p.crewName,
+        arenaColor: p.arenaColor,
+        arenaSpawnSlot: p.arenaSpawnSlot,
+        arenaFloor: p.arenaFloor,
+        arenaX: p.arenaX,
+        arenaY: p.arenaY,
+        arenaAimAngle: p.arenaAimAngle,
+        arenaWalkCycle: p.arenaWalkCycle,
+        arenaHp: p.arenaHp,
+        arenaMaxHp: p.arenaMaxHp,
+        arenaAlive: p.arenaAlive,
+        arenaKills: p.arenaKills,
+        arenaDeaths: p.arenaDeaths ?? 0,
+        arenaLootCash: p.arenaLootCash,
+        arenaDamageDealt: p.arenaDamageDealt,
+      };
+    }),
+    heistArena: room.heistArena
+      ? {
+          ...room.heistArena,
+          vaults: room.heistArena.vaults.map((v) => ({ ...v })),
+          bots: room.heistArena.bots.map((b) => ({ ...b })),
+        }
+      : undefined,
   };
 }
 
@@ -149,7 +356,7 @@ function broadcastToRoom(room: Room, message: object, excludeWs?: WebSocket) {
 function createRoomCore(params: any, ws?: WebSocket): { room: Room; playerId: string; code: string } {
   const playerId = 'p_' + Math.random().toString(36).substring(2, 9);
   const p = params.player || {};
-  const hostName = p.name || params.hostName || params.playerName || 'Driver 1';
+  const hostName = sanitizePlayerName(p.name || params.hostName || params.playerName, 'Driver 1');
   const carNumber = Number(p.carNumber ?? params.carNumber ?? 1);
   const teamId = p.teamId || params.teamId || 'ferrari';
   const teamColor = p.teamColor || params.teamColor || '#E80020';
@@ -160,6 +367,10 @@ function createRoomCore(params: any, ws?: WebSocket): { room: Room; playerId: st
 
   const room: Room = {
     code,
+    mode: 'f1',
+    isPublic: true,
+    maxPlayers: 20,
+    aiPoliceEnabled: true,
     hostId: playerId,
     circuitId: params.circuitId || 'bahrain',
     laps: Math.max(1, Math.min(20, Number(params.laps ?? 5))),
@@ -169,6 +380,7 @@ function createRoomCore(params: any, ws?: WebSocket): { room: Room; playerId: st
     status: 'lobby',
     players: new Map(),
     chatMessages: [],
+    processedArrestIds: new Set(),
     createdAt: Date.now(),
     lastActive: Date.now(),
   };
@@ -210,6 +422,10 @@ function joinRoomCore(params: any, ws?: WebSocket): { success: boolean; error?: 
     return { success: false, error: `Grand Prix Room ${code} not found. Please verify the 4-digit code.` };
   }
 
+  if (room.mode === 'metro_city') {
+    return { success: false, error: `Room ${code} is a Metro City server. Join it from Metro City Multiplayer!` };
+  }
+
   if (room.status === 'racing') {
     return { success: false, error: `Grand Prix ${code} is currently in progress!` };
   }
@@ -220,7 +436,7 @@ function joinRoomCore(params: any, ws?: WebSocket): { success: boolean; error?: 
 
   const playerId = 'p_' + Math.random().toString(36).substring(2, 9);
   const p = params.player || {};
-  const playerName = p.name || params.playerName || 'Rival Driver';
+  const playerName = sanitizePlayerName(p.name || params.playerName, 'Rival Driver');
   const carNumber = Number(p.carNumber ?? params.carNumber ?? 87);
   const teamId = p.teamId || params.teamId || 'mercedes';
   const teamColor = p.teamColor || params.teamColor || '#00A19B';
@@ -264,6 +480,1040 @@ function joinRoomCore(params: any, ws?: WebSocket): { success: boolean; error?: 
   });
 
   return { success: true, room, playerId };
+}
+
+// =========================================================================
+// METRO CITY MULTIPLAYER SERVER HELPERS (Host / Join / Cops & Robbers PvP)
+// =========================================================================
+function createMetroServerCore(params: any, ws?: WebSocket): { room: Room; playerId: string; code: string } {
+  const playerId = 'mc_' + Math.random().toString(36).substring(2, 10);
+  const p = params?.player || {};
+  const hostName = sanitizePlayerName(p.name || params?.hostName, 'Street Driver');
+  const startingRole: MetroRole = p.role === 'cop' ? 'cop' : 'civilian';
+  const metroStyle: MetroServerStyle =
+    params?.metroStyle === 'cops_and_robbers'
+      ? 'cops_and_robbers'
+      : params?.metroStyle === 'regular'
+      ? 'regular'
+      : params?.aiPoliceEnabled === false
+      ? 'cops_and_robbers'
+      : 'regular';
+  const serverName = sanitizeServerName(
+    params?.serverName,
+    metroStyle === 'regular' ? `${hostName}'s Metro City` : `${hostName}'s Cops & Robbers`
+  );
+  const isPublic = params?.isPublic !== false;
+  const maxPlayers = Math.max(2, Math.min(20, Number(params?.maxPlayers ?? 16)));
+  const aiPoliceEnabled =
+    typeof params?.aiPoliceEnabled === 'boolean' ? params.aiPoliceEnabled : metroStyle === 'regular';
+  const code = generate4DigitCode();
+
+  const spawnX = startingRole === 'cop' ? 1295 : Number(p.x ?? -332);
+  const spawnZ = startingRole === 'cop' ? -224 : Number(p.z ?? 670);
+
+  const room: Room = {
+    code,
+    mode: 'metro_city',
+    metroStyle,
+    serverName,
+    isPublic,
+    maxPlayers,
+    aiPoliceEnabled,
+    hostId: playerId,
+    circuitId: 'city_driving_metro',
+    laps: 99,
+    botCount: 0,
+    botDifficulty: 'pro',
+    hasTeammates: false,
+    status: 'racing',
+    players: new Map(),
+    chatMessages: [
+      {
+        sender: 'Metro Dispatch',
+        carNumber: 911,
+        teamColor: '#38bdf8',
+        text:
+          metroStyle === 'regular'
+            ? `Server "${serverName}" (#${code}) is live in Regular Metro City mode! Team up in crews, split heist loot, or patrol!`
+            : `Server "${serverName}" (#${code}) is live in Cops & Robbers mode!`,
+        timestamp: Date.now(),
+        isSystem: true,
+      },
+    ],
+    processedArrestIds: new Set(),
+    createdAt: Date.now(),
+    lastActive: Date.now(),
+  };
+
+  const hostPlayer: RoomPlayer = {
+    id: playerId,
+    ws,
+    name: hostName,
+    carNumber: Number(p.carNumber ?? 1),
+    teamId: 'metro_city',
+    teamColor: startingRole === 'cop' ? '#38bdf8' : String(p.bodyColorHex || '#ef4444'),
+    accentColor: '#ffffff',
+    isHost: true,
+    isReady: true,
+    gridSlot: 1,
+    progress: 0,
+    lap: 1,
+    speedKmh: 0,
+    lateralOffset: 0,
+    position: 1,
+    finished: false,
+    lastActive: Date.now(),
+    role: startingRole,
+    streetCarId: String(p.streetCarId || 'honda_civic_type_r').slice(0, 64),
+    trimId: p.trimId ? String(p.trimId).slice(0, 64) : undefined,
+    bodyColorHex: String(p.bodyColorHex || '#ef4444').slice(0, 24),
+    x: spawnX,
+    y: 0.33,
+    z: spawnZ,
+    heading: startingRole === 'cop' ? 0 : 0,
+    isPoliceOnDuty: startingRole === 'cop',
+    sirenActive: false,
+    isRobbingBank: false,
+    carryingLoot: 0,
+    wantedStars: 0,
+    isArrested: false,
+    arrestedUntil: 0,
+    arrestsCount: 0,
+  };
+
+  room.players.set(playerId, hostPlayer);
+  rooms.set(code, room);
+  if (ws) {
+    socketToRoom.set(ws, { code, playerId });
+  }
+  return { room, playerId, code };
+}
+
+function joinMetroServerCore(params: any, ws?: WebSocket): { success: boolean; error?: string; room?: Room; playerId?: string } {
+  const code = String(params?.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+
+  if (!room || room.mode !== 'metro_city') {
+    return { success: false, error: `Metro City server #${code} was not found or has closed.` };
+  }
+
+  if (room.players.size >= room.maxPlayers) {
+    return { success: false, error: `Server "${room.serverName || code}" is full (${room.players.size}/${room.maxPlayers}).` };
+  }
+
+  const p = params?.player || {};
+  const playerId = 'mc_' + Math.random().toString(36).substring(2, 10);
+  const playerName = sanitizePlayerName(p.name, 'Street Driver');
+  const startingRole: MetroRole = p.role === 'cop' ? 'cop' : 'civilian';
+  const spawnX = startingRole === 'cop' ? 1295 : Number(p.x ?? -332);
+  const spawnZ = startingRole === 'cop' ? -224 : Number(p.z ?? 670);
+
+  const newPlayer: RoomPlayer = {
+    id: playerId,
+    ws,
+    name: playerName,
+    carNumber: Number(p.carNumber ?? (room.players.size + 1)),
+    teamId: 'metro_city',
+    teamColor: startingRole === 'cop' ? '#38bdf8' : String(p.bodyColorHex || '#10b981'),
+    accentColor: '#ffffff',
+    isHost: false,
+    isReady: true,
+    gridSlot: room.players.size + 1,
+    progress: 0,
+    lap: 1,
+    speedKmh: 0,
+    lateralOffset: 0,
+    position: room.players.size + 1,
+    finished: false,
+    lastActive: Date.now(),
+    role: startingRole,
+    streetCarId: String(p.streetCarId || 'honda_civic_type_r').slice(0, 64),
+    trimId: p.trimId ? String(p.trimId).slice(0, 64) : undefined,
+    bodyColorHex: String(p.bodyColorHex || '#10b981').slice(0, 24),
+    x: spawnX,
+    y: 0.33,
+    z: spawnZ,
+    heading: 0,
+    isPoliceOnDuty: startingRole === 'cop',
+    sirenActive: false,
+    isRobbingBank: false,
+    carryingLoot: 0,
+    wantedStars: 0,
+    isArrested: false,
+    arrestedUntil: 0,
+    arrestsCount: 0,
+  };
+
+  room.players.set(playerId, newPlayer);
+  room.lastActive = Date.now();
+  if (ws) {
+    socketToRoom.set(ws, { code, playerId });
+  }
+
+  const joinMsg: ChatMessage = {
+    sender: 'Metro Dispatch',
+    carNumber: 911,
+    teamColor: startingRole === 'cop' ? '#38bdf8' : '#10b981',
+    text: `${playerName} joined as ${startingRole === 'cop' ? 'MCPD Officer' : 'Street Driver'}.`,
+    timestamp: Date.now(),
+    isSystem: true,
+  };
+  room.chatMessages.push(joinMsg);
+  if (room.chatMessages.length > 50) room.chatMessages.shift();
+
+  broadcastToRoom(room, {
+    type: 'room_updated',
+    payload: { room: getPublicRoomState(room) },
+  });
+  broadcastToRoom(room, {
+    type: 'chat_broadcast',
+    payload: joinMsg,
+  });
+
+  return { success: true, room, playerId };
+}
+
+function updateMetroPlayerTelemetryCore(room: Room, player: RoomPlayer, payload: any) {
+  const now = Date.now();
+  if (player.isArrested && player.arrestedUntil && now >= player.arrestedUntil) {
+    player.isArrested = false;
+    player.arrestedUntil = 0;
+  }
+
+  if (typeof payload.x === 'number' && Number.isFinite(payload.x)) player.x = payload.x;
+  if (typeof payload.y === 'number' && Number.isFinite(payload.y)) player.y = payload.y;
+  if (typeof payload.z === 'number' && Number.isFinite(payload.z)) player.z = payload.z;
+  if (typeof payload.heading === 'number' && Number.isFinite(payload.heading)) player.heading = payload.heading;
+  if (typeof payload.speedKmh === 'number' && Number.isFinite(payload.speedKmh)) player.speedKmh = payload.speedKmh;
+  if (typeof payload.streetCarId === 'string') player.streetCarId = payload.streetCarId.slice(0, 64);
+  if (typeof payload.trimId === 'string') player.trimId = payload.trimId.slice(0, 64);
+  if (typeof payload.bodyColorHex === 'string') player.bodyColorHex = payload.bodyColorHex.slice(0, 24);
+  if (typeof payload.sirenActive === 'boolean') player.sirenActive = payload.sirenActive;
+  if (typeof payload.isPoliceOnDuty === 'boolean') {
+    // Prevent wanted/robbing suspect from instantly becoming cop to escape arrest
+    if (!(payload.isPoliceOnDuty && (player.isRobbingBank || (player.carryingLoot || 0) > 0 || (player.wantedStars || 0) > 0))) {
+      player.isPoliceOnDuty = payload.isPoliceOnDuty;
+      if (payload.isPoliceOnDuty) {
+        player.role = 'cop';
+      } else if (player.role === 'cop') {
+        player.role = (player.isRobbingBank || (player.carryingLoot || 0) > 0 || (player.wantedStars || 0) >= 3) ? 'robber' : 'civilian';
+      }
+    }
+  }
+  if (typeof payload.wantedStars === 'number' && Number.isFinite(payload.wantedStars)) {
+    const serverFloor = player.isRobbingBank || (player.carryingLoot || 0) > 0 ? 5 : 0;
+    player.wantedStars = Math.max(serverFloor, Math.min(5, Math.round(payload.wantedStars)));
+  }
+  player.lastActive = now;
+  room.lastActive = now;
+}
+
+function buildMetroPeerTelemetryPacket(p: RoomPlayer) {
+  const now = Date.now();
+  const isArrested = Boolean(p.isArrested && p.arrestedUntil && p.arrestedUntil > now);
+  return {
+    playerId: p.id,
+    name: p.name,
+    role: p.role || 'civilian',
+    streetCarId: p.streetCarId || 'honda_civic_type_r',
+    trimId: p.trimId,
+    bodyColorHex: p.bodyColorHex || '#ef4444',
+    x: p.x ?? 0,
+    y: p.y ?? 0.33,
+    z: p.z ?? 0,
+    heading: p.heading ?? 0,
+    speedKmh: p.speedKmh ?? 0,
+    isPoliceOnDuty: Boolean(p.isPoliceOnDuty),
+    sirenActive: Boolean(p.sirenActive),
+    isRobbingBank: Boolean(p.isRobbingBank),
+    robberyTargetId: p.robberyTargetId,
+    robberyTargetName: p.robberyTargetName,
+    robberyX: p.robberyX,
+    robberyZ: p.robberyZ,
+    robberyPotentialCash: p.robberyPotentialCash || 0,
+    carryingLoot: p.carryingLoot || 0,
+    wantedStars: p.wantedStars || 0,
+    isArrested,
+    jailRemainingSec: isArrested && p.arrestedUntil ? Math.ceil((p.arrestedUntil - now) / 1000) : 0,
+    crewId: p.crewId,
+    crewName: p.crewName,
+  };
+}
+
+function getMetroCrewMembers(room: Room, crewId?: string): RoomPlayer[] {
+  if (!crewId) return [];
+  return Array.from(room.players.values()).filter((p) => p.crewId === crewId);
+}
+
+function handleMetroCrewActionCore(
+  room: Room,
+  player: RoomPlayer,
+  action: 'create' | 'join' | 'leave',
+  opts?: { crewId?: string; crewName?: string; targetPlayerId?: string }
+): { success: boolean; error?: string; crewId?: string; crewName?: string } {
+  if (room.mode !== 'metro_city') {
+    return { success: false, error: 'Crews are only available in Metro City servers.' };
+  }
+  const now = Date.now();
+  if (action === 'leave') {
+    const oldCrewName = player.crewName;
+    player.crewId = undefined;
+    player.crewName = undefined;
+    room.lastActive = now;
+    if (oldCrewName) {
+      const msg: ChatMessage = {
+        sender: 'Crew Radio',
+        carNumber: 1,
+        teamColor: '#10b981',
+        text: `${player.name} left ${oldCrewName}.`,
+        timestamp: now,
+        isSystem: true,
+      };
+      room.chatMessages.push(msg);
+      if (room.chatMessages.length > 50) room.chatMessages.shift();
+      broadcastToRoom(room, { type: 'chat_broadcast', payload: msg });
+    }
+    broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+    broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+    return { success: true };
+  }
+
+  if (player.isPoliceOnDuty || player.role === 'cop') {
+    return { success: false, error: 'Go Off-Duty first to team up in a Heist Crew!' };
+  }
+
+  if (action === 'create') {
+    const crewId = 'crew_' + Math.random().toString(36).substring(2, 8);
+    const crewName = sanitizeServerName(opts?.crewName, `${player.name}'s Crew`).slice(0, 32);
+    player.crewId = crewId;
+    player.crewName = crewName;
+    room.lastActive = now;
+    const msg: ChatMessage = {
+      sender: 'Crew Radio',
+      carNumber: 1,
+      teamColor: '#10b981',
+      text: `${player.name} formed crew "${crewName}"! Teammates split heist payouts and trigger escalated city bots.`,
+      timestamp: now,
+      isSystem: true,
+    };
+    room.chatMessages.push(msg);
+    if (room.chatMessages.length > 50) room.chatMessages.shift();
+    broadcastToRoom(room, { type: 'chat_broadcast', payload: msg });
+    broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+    broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+    return { success: true, crewId, crewName };
+  }
+
+  // join
+  let targetCrewId = opts?.crewId ? String(opts.crewId).trim() : '';
+  let targetCrewName = '';
+  if (!targetCrewId && opts?.targetPlayerId) {
+    const mate = room.players.get(String(opts.targetPlayerId).trim());
+    if (!mate) return { success: false, error: 'Target player not found in server.' };
+    if (mate.isPoliceOnDuty || mate.role === 'cop') {
+      return { success: false, error: `${mate.name} is currently an on-duty police officer.` };
+    }
+    if (!mate.crewId) {
+      mate.crewId = 'crew_' + Math.random().toString(36).substring(2, 8);
+      mate.crewName = `${mate.name}'s Crew`.slice(0, 32);
+      broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(mate) });
+    }
+    targetCrewId = mate.crewId;
+    targetCrewName = mate.crewName || `${mate.name}'s Crew`;
+  } else if (targetCrewId) {
+    const existingMembers = getMetroCrewMembers(room, targetCrewId);
+    if (existingMembers.length === 0) {
+      return { success: false, error: 'That crew is no longer active.' };
+    }
+    targetCrewName = existingMembers[0].crewName || 'Street Crew';
+  }
+
+  if (!targetCrewId) {
+    return { success: false, error: 'Specify a crew or teammate to join.' };
+  }
+
+  const currentMembers = getMetroCrewMembers(room, targetCrewId);
+  if (currentMembers.length >= 6 && player.crewId !== targetCrewId) {
+    return { success: false, error: `${targetCrewName} is full (max 6 crewmates).` };
+  }
+
+  player.crewId = targetCrewId;
+  player.crewName = targetCrewName;
+  room.lastActive = now;
+  const newSize = getMetroCrewMembers(room, targetCrewId).length;
+  const msg: ChatMessage = {
+    sender: 'Crew Radio',
+    carNumber: 1,
+    teamColor: '#10b981',
+    text: `${player.name} joined ${targetCrewName} (${newSize} members · Bots scaled up · Heist cash splits ${newSize} ways)!`,
+    timestamp: now,
+    isSystem: true,
+  };
+  room.chatMessages.push(msg);
+  if (room.chatMessages.length > 50) room.chatMessages.shift();
+  broadcastToRoom(room, { type: 'chat_broadcast', payload: msg });
+  broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+  return { success: true, crewId: targetCrewId, crewName: targetCrewName };
+}
+
+function executeMetroRobberyLaunderCore(
+  room: Room,
+  player: RoomPlayer,
+  rawLootAmount?: number,
+  rawTargetName?: string
+) {
+  const now = Date.now();
+  const serverTracked = Math.max(player.carryingLoot || 0, player.robberyPotentialCash || 0);
+  const clientReported =
+    typeof rawLootAmount === 'number' && Number.isFinite(rawLootAmount)
+      ? Math.max(0, Math.min(500000, Math.round(rawLootAmount)))
+      : 0;
+  const totalBanked = Math.max(serverTracked, clientReported);
+  const targetName = sanitizeServerName(
+    rawTargetName || player.robberyTargetName,
+    'Metro City Heist'
+  );
+
+  // Split among all active, non-cop, non-arrested crew members in the same crew
+  let recipients: RoomPlayer[] = [player];
+  if (player.crewId) {
+    const crewMates = getMetroCrewMembers(room, player.crewId).filter(
+      (m) =>
+        m.id === player.id ||
+        (!m.isPoliceOnDuty && m.role !== 'cop' && !(m.isArrested && m.arrestedUntil && m.arrestedUntil > now))
+    );
+    if (crewMates.length > 0) {
+      recipients = crewMates;
+    }
+  }
+
+  const splitCount = Math.max(1, recipients.length);
+  const shareAmount = totalBanked > 0 ? Math.max(1, Math.round(totalBanked / splitCount)) : 0;
+
+  for (const r of recipients) {
+    r.isRobbingBank = false;
+    r.carryingLoot = 0;
+    r.wantedStars = 0;
+    r.robberyTargetId = undefined;
+    r.robberyTargetName = undefined;
+    r.robberyPotentialCash = 0;
+    r.role = r.isPoliceOnDuty ? 'cop' : 'civilian';
+  }
+  room.lastActive = now;
+
+  if (totalBanked > 0) {
+    const payoutPayload = {
+      payoutId: 'pay_' + now + '_' + Math.random().toString(36).substring(2, 6),
+      earnerId: player.id,
+      earnerName: player.name,
+      crewId: player.crewId || null,
+      crewName: player.crewName || null,
+      targetName,
+      totalBanked,
+      splitCount,
+      shareAmount,
+      isCrewSplit: splitCount > 1,
+      recipientIds: recipients.map((r) => r.id),
+      recipientNames: recipients.map((r) => r.name),
+      timestamp: now,
+    };
+
+    broadcastToRoom(room, {
+      type: 'metro_heist_payout',
+      payload: payoutPayload,
+    });
+    broadcastToRoom(room, {
+      type: 'metro_robbery_escaped',
+      payload: {
+        robberId: player.id,
+        robberName: player.name,
+        bankedCash: totalBanked,
+        splitCount,
+        shareAmount,
+      },
+    });
+
+    const summaryMsg: ChatMessage = {
+      sender: splitCount > 1 ? 'Crew Payout' : 'Metro Dispatch',
+      carNumber: 1,
+      teamColor: '#10b981',
+      text:
+        splitCount > 1
+          ? `💰 ${player.crewName || 'Heist Crew'} escaped ${targetName}! $${totalBanked.toLocaleString()} split ${splitCount} ways → $${shareAmount.toLocaleString()} each!`
+          : `💨 ${player.name} escaped with $${totalBanked.toLocaleString()} from ${targetName}!`,
+      timestamp: now,
+      isSystem: true,
+    };
+    room.chatMessages.push(summaryMsg);
+    if (room.chatMessages.length > 50) room.chatMessages.shift();
+    broadcastToRoom(room, { type: 'chat_broadcast', payload: summaryMsg });
+  }
+
+  for (const r of recipients) {
+    broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(r) });
+  }
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+}
+
+function executeServerAuthoritativeArrest(
+  room: Room,
+  cop: RoomPlayer,
+  targetPlayerId: string,
+  clientArrestId?: string
+): { success: boolean; error?: string; arrestData?: any } {
+  if (room.mode !== 'metro_city') {
+    return { success: false, error: 'Arrests are only valid in Metro City servers.' };
+  }
+  if (!cop.isPoliceOnDuty && cop.role !== 'cop') {
+    return { success: false, error: 'You must be clocked in as an MCPD Police Officer to arrest suspects.' };
+  }
+  const now = Date.now();
+  if (cop.isArrested && cop.arrestedUntil && cop.arrestedUntil > now) {
+    return { success: false, error: 'You cannot make an arrest while in custody.' };
+  }
+
+  const target = room.players.get(targetPlayerId);
+  if (!target) {
+    return { success: false, error: 'Suspect is no longer in this Metro City server.' };
+  }
+  if (target.id === cop.id) {
+    return { success: false, error: 'You cannot arrest yourself.' };
+  }
+  if (cop.crewId && target.crewId && cop.crewId === target.crewId) {
+    return { success: false, error: `You cannot arrest your crew teammate ${target.name}!` };
+  }
+  if (target.isArrested && target.arrestedUntil && target.arrestedUntil > now) {
+    return { success: false, error: `${target.name} has already been arrested!` };
+  }
+
+  if (clientArrestId && room.processedArrestIds.has(clientArrestId)) {
+    return { success: false, error: 'Arrest request already processed.' };
+  }
+
+  const eligibleFelon = Boolean(
+    target.isRobbingBank || (target.carryingLoot || 0) > 0 || (target.wantedStars || 0) >= 3
+  );
+  if (!eligibleFelon) {
+    return {
+      success: false,
+      error: `${target.name} is not currently robbing a bank, carrying heist loot, or wanted for a felony.`,
+    };
+  }
+
+  const copX = cop.x ?? 0;
+  const copZ = cop.z ?? 0;
+  const targetX = target.x ?? 0;
+  const targetZ = target.z ?? 0;
+  const distToCar = Math.hypot(copX - targetX, copZ - targetZ);
+  const distToBank =
+    target.isRobbingBank && typeof target.robberyX === 'number' && typeof target.robberyZ === 'number'
+      ? Math.hypot(copX - target.robberyX, copZ - target.robberyZ)
+      : Infinity;
+  const effectiveDist = Math.min(distToCar, distToBank);
+
+  if (target.isRobbingBank) {
+    if (effectiveDist > 34) {
+      return {
+        success: false,
+        error: `Too far from ${target.robberyTargetName || 'the bank'} (${Math.round(effectiveDist)}m). Pull within 34m to breach and arrest!`,
+      };
+    }
+  } else {
+    if (distToCar > 26) {
+      return {
+        success: false,
+        error: `Too far from ${target.name} (${Math.round(distToCar)}m). Get within 26m to arrest!`,
+      };
+    }
+    const targetSpeedAbs = Math.abs(target.speedKmh || 0);
+    if (targetSpeedAbs > 85 && distToCar > 16) {
+      return {
+        success: false,
+        error: `${target.name} is fleeing at ${Math.round(targetSpeedAbs)} km/h! Box them in or get bumper-to-bumper (<16m) to takedown!`,
+      };
+    }
+  }
+
+  if (clientArrestId) {
+    room.processedArrestIds.add(clientArrestId);
+    if (room.processedArrestIds.size > 300) {
+      const first = room.processedArrestIds.values().next().value;
+      if (first) room.processedArrestIds.delete(first);
+    }
+  }
+
+  const seizedLoot = target.carryingLoot || 0;
+  const bankName = target.robberyTargetName || (seizedLoot > 0 ? 'Bank Heist Escape' : 'Metro City Felony');
+  const copReward = target.isRobbingBank
+    ? 25000 + Math.round((target.robberyPotentialCash || 20000) * 0.25)
+    : seizedLoot > 0
+    ? 22500 + Math.round(seizedLoot * 0.35)
+    : 15000;
+  const robberFine = target.isRobbingBank
+    ? Math.max(10000, Math.round((target.robberyPotentialCash || 20000) * 0.5))
+    : seizedLoot > 0
+    ? Math.max(12000, Math.round(seizedLoot * 0.6))
+    : 7500;
+  const jailSec = 8;
+
+  target.isRobbingBank = false;
+  target.robberyTargetId = undefined;
+  target.robberyTargetName = undefined;
+  target.robberyX = undefined;
+  target.robberyZ = undefined;
+  target.robberyPotentialCash = 0;
+  target.carryingLoot = 0;
+  target.wantedStars = 0;
+  target.role = 'civilian';
+  target.speedKmh = 0;
+  target.isArrested = true;
+  target.arrestedUntil = now + jailSec * 1000;
+  // Respawn target in custody outside Baltimore Police HQ
+  target.x = 1308;
+  target.z = -222;
+
+  cop.arrestsCount = (cop.arrestsCount || 0) + 1;
+  room.lastActive = now;
+
+  const arrestId = 'arr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+  const arrestData = {
+    arrestId,
+    copId: cop.id,
+    copName: cop.name,
+    targetId: target.id,
+    targetName: target.name,
+    bankName,
+    seizedLoot,
+    copReward,
+    robberFine,
+    jailSec,
+    timestamp: now,
+  };
+
+  const dispatchMsg: ChatMessage = {
+    sender: 'Metro Dispatch',
+    carNumber: 911,
+    teamColor: '#38bdf8',
+    text: `⚖️ Officer ${cop.name} ARRESTED ${target.name} (${bankName})! Bounty +$${copReward.toLocaleString()}!`,
+    timestamp: now,
+    isSystem: true,
+  };
+  room.chatMessages.push(dispatchMsg);
+  if (room.chatMessages.length > 50) room.chatMessages.shift();
+
+  broadcastToRoom(room, {
+    type: 'metro_arrest_confirmed',
+    payload: arrestData,
+  });
+  broadcastToRoom(room, {
+    type: 'chat_broadcast',
+    payload: dispatchMsg,
+  });
+  broadcastToRoom(room, {
+    type: 'room_updated',
+    payload: { room: getPublicRoomState(room) },
+  });
+
+  return { success: true, arrestData };
+}
+
+// =========================================================================
+// ROBBER ARENA MULTIPLAYER HELPERS (1v1 Duel & Solos FFA)
+// =========================================================================
+const HEIST_ARENA_PALETTE = [
+  '#facc15', // Gold
+  '#ef4444', // Crimson
+  '#38bdf8', // Sky
+  '#10b981', // Emerald
+  '#a855f7', // Violet
+  '#f97316', // Orange
+  '#ec4899', // Pink
+  '#22d3ee', // Cyan
+  '#84cc16', // Lime
+  '#f43f5e', // Rose
+  '#6366f1', // Indigo
+  '#14b8a6', // Teal
+  '#eab308', // Amber
+  '#d946ef', // Fuchsia
+  '#60a5fa', // Blue
+  '#fb7185', // Coral
+];
+
+function createHeistRoomCore(params: any, ws?: WebSocket): { room: Room; playerId: string; code: string } {
+  const playerId = 'ha_' + Math.random().toString(36).substring(2, 10);
+  const p = params?.player || {};
+  const hostName = sanitizePlayerName(p.name || params?.hostName, 'Striker');
+  const style: HeistArenaStyle = params?.style === '1v1' ? '1v1' : 'solos';
+  const maxPlayers = style === '1v1' ? 2 : Math.max(4, Math.min(16, Number(params?.maxPlayers ?? 12)));
+  const isPublic = params?.isPublic !== false;
+  const serverName = sanitizeServerName(
+    params?.serverName,
+    style === '1v1' ? `${hostName}'s 1v1 Arena` : `${hostName}'s Combat FFA`
+  );
+  const code = generate4DigitCode();
+
+  const targetId = String(params?.targetId || 'arena_neon_warehouse').slice(0, 64);
+  const targetName = String(params?.targetName || 'Neon Cargo Hangar').slice(0, 80);
+  const targetCategory: 'BANK' | 'JEWELRY' | 'STORE' | 'HOUSE' | 'ARENA' =
+    params?.targetCategory === 'JEWELRY' ||
+    params?.targetCategory === 'STORE' ||
+    params?.targetCategory === 'HOUSE' ||
+    params?.targetCategory === 'BANK'
+      ? params.targetCategory
+      : 'ARENA';
+  const payoutCash = Math.max(0, Math.round(Number(params?.payoutCash ?? 0)));
+  const streetLocation = String(params?.streetLocation || '1440×940 · Large FFA').slice(0, 80);
+  const icon = String(params?.icon || '🏭').slice(0, 8);
+  const isPureCombatArena = targetCategory === 'ARENA' || targetId.startsWith('arena_');
+  const botsEnabled = isPureCombatArena ? false : params?.botsEnabled !== false;
+  const roundDurationSec = 0;
+
+  const room: Room = {
+    code,
+    mode: 'heist_arena',
+    serverName,
+    isPublic,
+    maxPlayers,
+    aiPoliceEnabled: botsEnabled,
+    hostId: playerId,
+    circuitId: targetId,
+    laps: 1,
+    botCount: 0,
+    botDifficulty: 'pro',
+    hasTeammates: false,
+    status: 'lobby',
+    players: new Map(),
+    chatMessages: [
+      {
+        sender: 'Combat Arena',
+        carNumber: 1,
+        teamColor: '#facc15',
+        text: `${serverName} (#${code}) opened in ${style === '1v1' ? '1v1 Duel' : `Free-For-All (${maxPlayers}P)`} on ${targetName}!`,
+        timestamp: Date.now(),
+        isSystem: true,
+      },
+    ],
+    processedArrestIds: new Set(),
+    heistArena: {
+      style,
+      targetId,
+      targetName,
+      targetCategory,
+      payoutCash,
+      streetLocation,
+      icon,
+      botsEnabled,
+      matchState: 'lobby',
+      roundNumber: 1,
+      matchStartedAt: 0,
+      roundDurationSec,
+      vaults: [],
+      bots: [],
+      winnerId: null,
+      winnerName: null,
+      winReason: null,
+    },
+    createdAt: Date.now(),
+    lastActive: Date.now(),
+  };
+
+  const hostPlayer: RoomPlayer = {
+    id: playerId,
+    ws,
+    name: hostName,
+    carNumber: 1,
+    teamId: 'heist_arena',
+    teamColor: HEIST_ARENA_PALETTE[0],
+    accentColor: '#ffffff',
+    isHost: true,
+    isReady: true,
+    gridSlot: 1,
+    progress: 0,
+    lap: 1,
+    speedKmh: 0,
+    lateralOffset: 0,
+    position: 1,
+    finished: false,
+    lastActive: Date.now(),
+    arenaColor: HEIST_ARENA_PALETTE[0],
+    arenaSpawnSlot: 0,
+    arenaFloor: 1,
+    arenaX: 180,
+    arenaY: 420,
+    arenaAimAngle: -Math.PI / 2,
+    arenaWalkCycle: 0,
+    arenaHp: 100,
+    arenaMaxHp: 100,
+    arenaAlive: true,
+    arenaKills: 0,
+    arenaDeaths: 0,
+    arenaLootCash: 0,
+    arenaDamageDealt: 0,
+    arenaRespawnAt: 0,
+    arenaSpawnProtectedUntil: 0,
+  };
+
+  room.players.set(playerId, hostPlayer);
+  rooms.set(code, room);
+  if (ws) {
+    socketToRoom.set(ws, { code, playerId });
+  }
+  return { room, playerId, code };
+}
+
+function joinHeistRoomCore(params: any, ws?: WebSocket): { success: boolean; error?: string; room?: Room; playerId?: string } {
+  const code = String(params?.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena' || !room.heistArena) {
+    return { success: false, error: `Combat Arena #${code} not found or closed.` };
+  }
+  if (room.players.size >= room.maxPlayers) {
+    return { success: false, error: `Combat Arena #${code} is full (${room.players.size}/${room.maxPlayers}).` };
+  }
+  if (room.heistArena.matchState === 'playing') {
+    return { success: false, error: `Match #${code} is already in progress! Wait for next round or join another lobby.` };
+  }
+
+  const playerId = 'ha_' + Math.random().toString(36).substring(2, 10);
+  const p = params?.player || {};
+  const playerName = sanitizePlayerName(p.name, `Fighter ${room.players.size + 1}`);
+  const usedSlots = new Set(Array.from(room.players.values()).map((pl) => pl.arenaSpawnSlot ?? 0));
+  let spawnSlot = 0;
+  while (usedSlots.has(spawnSlot) && spawnSlot < 20) spawnSlot++;
+  const color = HEIST_ARENA_PALETTE[spawnSlot % HEIST_ARENA_PALETTE.length];
+
+  const newPlayer: RoomPlayer = {
+    id: playerId,
+    ws,
+    name: playerName,
+    carNumber: spawnSlot + 1,
+    teamId: 'heist_arena',
+    teamColor: color,
+    accentColor: '#ffffff',
+    isHost: false,
+    isReady: true,
+    gridSlot: spawnSlot + 1,
+    progress: 0,
+    lap: 1,
+    speedKmh: 0,
+    lateralOffset: 0,
+    position: spawnSlot + 1,
+    finished: false,
+    lastActive: Date.now(),
+    arenaColor: color,
+    arenaSpawnSlot: spawnSlot,
+    arenaFloor: 1,
+    arenaX: 180 + (spawnSlot % 4) * 140,
+    arenaY: 420,
+    arenaAimAngle: -Math.PI / 2,
+    arenaWalkCycle: 0,
+    arenaHp: 100,
+    arenaMaxHp: 100,
+    arenaAlive: true,
+    arenaKills: 0,
+    arenaDeaths: 0,
+    arenaLootCash: 0,
+    arenaDamageDealt: 0,
+    arenaRespawnAt: 0,
+    arenaSpawnProtectedUntil: 0,
+  };
+
+  room.players.set(playerId, newPlayer);
+  room.lastActive = Date.now();
+  if (ws) {
+    socketToRoom.set(ws, { code, playerId });
+  }
+
+  const sysMsg: ChatMessage = {
+    sender: 'Combat Arena',
+    carNumber: 1,
+    teamColor: color,
+    text: `${playerName} joined the arena (${room.players.size}/${room.maxPlayers}).`,
+    timestamp: Date.now(),
+    isSystem: true,
+  };
+  room.chatMessages.push(sysMsg);
+  if (room.chatMessages.length > 50) room.chatMessages.shift();
+
+  broadcastToRoom(room, { type: 'chat_broadcast', payload: sysMsg });
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+
+  return { success: true, room, playerId };
+}
+
+function startHeistMatchCore(
+  room: Room,
+  opts?: {
+    vaults?: Array<{ id: string; floor: number; label: string; cashShare: number }>;
+    bots?: Array<{ id: number; floor: number }>;
+  }
+): { success: boolean; error?: string } {
+  const arena = room.heistArena;
+  if (!arena) return { success: false, error: 'Not an Arena room.' };
+  if (room.players.size < 2) {
+    return {
+      success: false,
+      error: arena.style === '1v1'
+        ? 'Need 2 players in the lobby to start a 1v1 Duel!'
+        : 'Need at least 2 players in the lobby to start a Free-For-All match!',
+    };
+  }
+
+  const now = Date.now();
+  const isPureCombatArena = arena.targetCategory === 'ARENA' || arena.targetId.startsWith('arena_');
+  const botsEnabled = isPureCombatArena ? false : arena.botsEnabled;
+  if (isPureCombatArena) {
+    arena.botsEnabled = false;
+    room.aiPoliceEnabled = false;
+  }
+  const rawBots: HeistArenaBotState[] = !isPureCombatArena && botsEnabled && Array.isArray(opts?.bots)
+    ? opts.bots.map((b) => ({
+        id: Number(b.id),
+        floor: Number(b.floor ?? 1),
+        alive: true,
+        respawnAt: 0,
+      }))
+    : [];
+
+  const rawVaults: HeistArenaVaultState[] = isPureCombatArena
+    ? []
+    : Array.isArray(opts?.vaults) && opts.vaults.length > 0
+    ? opts.vaults.map((v) => {
+        const fl = Number(v.floor ?? 1);
+        const floorHasBots = rawBots.some((b) => b.alive && b.floor === fl);
+        return {
+          id: String(v.id),
+          floor: fl,
+          label: String(v.label || 'MAIN VAULT'),
+          cashShare: Math.max(1000, Math.round(Number(v.cashShare || arena.payoutCash))),
+          unlocked: !botsEnabled || !floorHasBots,
+          lootedBy: null,
+          lootedByName: null,
+        };
+      })
+    : [];
+
+  arena.bots = rawBots;
+  arena.vaults = rawVaults;
+  arena.matchState = 'playing';
+  arena.matchStartedAt = now;
+  arena.winnerId = null;
+  arena.winnerName = null;
+  arena.winReason = null;
+  room.status = 'racing';
+  room.lastActive = now;
+
+  let slotIdx = 0;
+  for (const player of room.players.values()) {
+    player.arenaSpawnSlot = slotIdx;
+    player.arenaColor = HEIST_ARENA_PALETTE[slotIdx % HEIST_ARENA_PALETTE.length];
+    player.arenaFloor = 1;
+    player.arenaHp = 100;
+    player.arenaMaxHp = 100;
+    player.arenaAlive = true;
+    player.arenaKills = 0;
+    player.arenaDeaths = 0;
+    player.arenaLootCash = 0;
+    player.arenaDamageDealt = 0;
+    player.lastArenaHitRecvAt = 0;
+    player.arenaRespawnAt = 0;
+    player.arenaSpawnProtectedUntil = now + 1500;
+    slotIdx++;
+  }
+
+  const pub = getPublicRoomState(room);
+  broadcastToRoom(room, { type: 'heist_match_started', payload: { room: pub } });
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: pub } });
+  return { success: true };
+}
+
+function getHeistSortedStandings(room: Room) {
+  const players = Array.from(room.players.values());
+  return players
+    .sort((a, b) => {
+      if (Boolean(b.arenaAlive) !== Boolean(a.arenaAlive)) {
+        return b.arenaAlive ? 1 : -1;
+      }
+      if ((b.arenaKills || 0) !== (a.arenaKills || 0)) {
+        return (b.arenaKills || 0) - (a.arenaKills || 0);
+      }
+      if ((a.arenaDeaths || 0) !== (b.arenaDeaths || 0)) {
+        return (a.arenaDeaths || 0) - (b.arenaDeaths || 0);
+      }
+      if ((b.arenaDamageDealt || 0) !== (a.arenaDamageDealt || 0)) {
+        return (b.arenaDamageDealt || 0) - (a.arenaDamageDealt || 0);
+      }
+      return (b.arenaHp || 0) - (a.arenaHp || 0);
+    })
+    .map((p, idx) => ({
+      rank: idx + 1,
+      playerId: p.id,
+      name: p.name,
+      color: p.arenaColor || '#facc15',
+      alive: Boolean(p.arenaAlive),
+      hp: p.arenaHp ?? 0,
+      kills: p.arenaKills ?? 0,
+      deaths: p.arenaDeaths ?? 0,
+      lootCash: p.arenaLootCash ?? 0,
+      damageDealt: p.arenaDamageDealt ?? 0,
+    }));
+}
+
+function finishHeistMatchCore(room: Room, explicitWinner: RoomPlayer | null, winReason: string) {
+  const arena = room.heistArena;
+  if (!arena || arena.matchState === 'finished') return;
+  const standings = getHeistSortedStandings(room);
+  const top = explicitWinner
+    ? room.players.get(explicitWinner.id) || explicitWinner
+    : room.players.get(standings[0]?.playerId || '');
+
+  arena.matchState = 'finished';
+  arena.winnerId = top?.id || standings[0]?.playerId || null;
+  arena.winnerName = top?.name || standings[0]?.name || 'No Winner';
+  arena.winReason = winReason;
+  room.status = 'finished';
+  room.lastActive = Date.now();
+
+  const sysMsg: ChatMessage = {
+    sender: 'Combat Arena',
+    carNumber: 1,
+    teamColor: '#facc15',
+    text: `🏆 ${arena.winnerName} WON Round #${arena.roundNumber} (${winReason}) with ${top?.arenaKills ?? 0} KO(s)!`,
+    timestamp: Date.now(),
+    isSystem: true,
+  };
+  room.chatMessages.push(sysMsg);
+  if (room.chatMessages.length > 50) room.chatMessages.shift();
+
+  const pub = getPublicRoomState(room);
+  broadcastToRoom(room, {
+    type: 'heist_match_ended',
+    payload: {
+      winnerId: arena.winnerId,
+      winnerName: arena.winnerName,
+      winReason,
+      roundNumber: arena.roundNumber,
+      standings,
+      room: pub,
+    },
+  });
+  broadcastToRoom(room, { type: 'chat_broadcast', payload: sysMsg });
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: pub } });
+}
+
+function checkHeistMatchEndConditions(room: Room) {
+  const arena = room.heistArena;
+  if (!arena || arena.matchState !== 'playing') return;
+  if (room.players.size <= 1) {
+    const remaining = Array.from(room.players.values())[0] || null;
+    finishHeistMatchCore(room, remaining, 'Opponent Disconnected');
+    return;
+  }
+  const alivePlayers = Array.from(room.players.values()).filter((p) => Boolean(p.arenaAlive));
+  if (alivePlayers.length <= 1) {
+    finishHeistMatchCore(room, alivePlayers[0] || null, 'Last Fighter Standing Wins!');
+  }
 }
 
 // WebSocket connection lifecycle
@@ -456,6 +1706,649 @@ wss.on('connection', (ws: WebSocket) => {
             payload: chatMsg,
           });
         }
+      } else if (msg.type === 'metro_create_server') {
+        handleDisconnect(ws);
+        const { room, playerId, code } = createMetroServerCore(msg.payload || {}, ws);
+        boundPlayerId = playerId;
+        boundCode = code;
+        ws.send(
+          JSON.stringify({
+            type: 'metro_server_created',
+            payload: {
+              room: getPublicRoomState(room),
+              yourId: playerId,
+              playerId,
+            },
+          })
+        );
+      } else if (msg.type === 'metro_join_server') {
+        handleDisconnect(ws);
+        const res = joinMetroServerCore(msg.payload || {}, ws);
+        if (!res.success || !res.room || !res.playerId) {
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              payload: { message: res.error || 'Failed to join Metro City server.' },
+            })
+          );
+          return;
+        }
+        boundPlayerId = res.playerId;
+        boundCode = res.room.code;
+        ws.send(
+          JSON.stringify({
+            type: 'metro_server_joined',
+            payload: {
+              room: getPublicRoomState(res.room),
+              yourId: res.playerId,
+              playerId: res.playerId,
+            },
+          })
+        );
+      } else if (msg.type === 'rebind_player') {
+        const code = String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        const player = room?.players.get(playerId);
+        if (room && player) {
+          player.ws = ws;
+          player.lastActive = Date.now();
+          socketToRoom.set(ws, { code, playerId });
+          boundPlayerId = playerId;
+          boundCode = code;
+          ws.send(
+            JSON.stringify({
+              type: 'room_updated',
+              payload: { room: getPublicRoomState(room), yourId: playerId, playerId },
+            })
+          );
+        }
+      } else if (msg.type === 'metro_player_state') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        if (!link) {
+          player.ws = ws;
+          socketToRoom.set(ws, { code, playerId });
+        }
+        updateMetroPlayerTelemetryCore(room, player, msg.payload || {});
+        broadcastToRoom(
+          room,
+          {
+            type: 'metro_peer_state',
+            payload: buildMetroPeerTelemetryPacket(player),
+          },
+          ws
+        );
+      } else if (msg.type === 'metro_set_role') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        const desiredRole: MetroRole = msg.payload?.role === 'cop' ? 'cop' : 'civilian';
+        if (desiredRole === 'cop' && (player.isRobbingBank || (player.carryingLoot || 0) > 0 || (player.wantedStars || 0) > 0)) {
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              payload: { message: 'Cannot clock in as Police Officer while actively robbing or wanted!' },
+            })
+          );
+          return;
+        }
+        player.role = desiredRole;
+        player.isPoliceOnDuty = desiredRole === 'cop';
+        if (desiredRole === 'cop') {
+          player.crewId = undefined;
+          player.crewName = undefined;
+        }
+        if (!player.isPoliceOnDuty) player.sirenActive = false;
+        room.lastActive = Date.now();
+        broadcastToRoom(room, {
+          type: 'metro_peer_state',
+          payload: buildMetroPeerTelemetryPacket(player),
+        });
+        broadcastToRoom(room, {
+          type: 'room_updated',
+          payload: { room: getPublicRoomState(room) },
+        });
+      } else if (msg.type === 'metro_crew_action') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        const action = msg.payload?.action === 'create' ? 'create' : msg.payload?.action === 'leave' ? 'leave' : 'join';
+        const res = handleMetroCrewActionCore(room, player, action, {
+          crewId: msg.payload?.crewId,
+          crewName: msg.payload?.crewName,
+          targetPlayerId: msg.payload?.targetPlayerId,
+        });
+        if (!res.success) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Crew action failed.' } }));
+        }
+      } else if (msg.type === 'metro_crew_invite') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const sender = room.players.get(playerId);
+        const targetId = String(msg.payload?.targetPlayerId || '').trim();
+        const target = room.players.get(targetId);
+        if (!sender || !target) return;
+        if (sender.isPoliceOnDuty || sender.role === 'cop') {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: 'Go Off-Duty before inviting players to a Heist Crew.' } }));
+          return;
+        }
+        if (target.isPoliceOnDuty || target.role === 'cop') {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: `${target.name} is an on-duty police officer.` } }));
+          return;
+        }
+        if (!sender.crewId) {
+          handleMetroCrewActionCore(room, sender, 'create', { crewName: `${sender.name}'s Crew` });
+        }
+        if (target.ws && target.ws.readyState === WebSocket.OPEN) {
+          target.ws.send(
+            JSON.stringify({
+              type: 'metro_crew_invite',
+              payload: {
+                inviteId: 'inv_' + Date.now(),
+                fromPlayerId: sender.id,
+                fromPlayerName: sender.name,
+                crewId: sender.crewId,
+                crewName: sender.crewName || `${sender.name}'s Crew`,
+                crewSize: getMetroCrewMembers(room, sender.crewId).length,
+              },
+            })
+          );
+        }
+      } else if (msg.type === 'metro_crew_accept') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        const res = handleMetroCrewActionCore(room, player, 'join', {
+          crewId: msg.payload?.crewId,
+          targetPlayerId: msg.payload?.fromPlayerId,
+        });
+        if (!res.success) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Could not join crew.' } }));
+        }
+      } else if (msg.type === 'metro_robbery_start') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        if (player.isPoliceOnDuty || player.role === 'cop') {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: 'Sworn officers cannot rob banks!' } }));
+          return;
+        }
+        if (player.isArrested && player.arrestedUntil && player.arrestedUntil > Date.now()) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: 'Cannot rob while in custody!' } }));
+          return;
+        }
+
+        const pld = msg.payload || {};
+        player.isRobbingBank = true;
+        player.role = 'robber';
+        player.wantedStars = 5;
+        player.robberyTargetId = String(pld.targetId || 'bank_central').slice(0, 64);
+        player.robberyTargetName = String(pld.targetName || 'Metro City Bank').slice(0, 80);
+        player.robberyX = typeof pld.x === 'number' ? pld.x : (player.x ?? 1255);
+        player.robberyZ = typeof pld.z === 'number' ? pld.z : (player.z ?? -245);
+        player.robberyPotentialCash = Math.max(1000, Math.round(Number(pld.potentialCash || 25000)));
+        player.robberyStartedAt = Date.now();
+        room.lastActive = Date.now();
+
+        const crewMembers = player.crewId ? getMetroCrewMembers(room, player.crewId) : [];
+        const crewSize = Math.max(1, crewMembers.length);
+
+        const alertPayload = {
+          robberId: player.id,
+          robberName: player.name,
+          crewId: player.crewId || undefined,
+          crewName: player.crewName || undefined,
+          crewSize,
+          targetId: player.robberyTargetId,
+          targetName: player.robberyTargetName,
+          category: String(pld.category || 'BANK').slice(0, 24),
+          x: player.robberyX,
+          z: player.robberyZ,
+          potentialCash: player.robberyPotentialCash,
+          startedAt: player.robberyStartedAt,
+        };
+
+        const alertMsg: ChatMessage = {
+          sender: '911 DISPATCH',
+          carNumber: 911,
+          teamColor: '#ef4444',
+          text:
+            crewSize > 1
+              ? `🚨 CREW ROBBERY (${crewSize}x) at ${player.robberyTargetName}! ${player.crewName || player.name} ($${player.robberyPotentialCash.toLocaleString()} · Escalated Police Bots!)`
+              : `🚨 ARMED ROBBERY IN PROGRESS at ${player.robberyTargetName}! Suspect: ${player.name} ($${player.robberyPotentialCash.toLocaleString()})`,
+          timestamp: Date.now(),
+          isSystem: true,
+        };
+        room.chatMessages.push(alertMsg);
+        if (room.chatMessages.length > 50) room.chatMessages.shift();
+
+        broadcastToRoom(room, { type: 'metro_robbery_alert', payload: alertPayload });
+        broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+        broadcastToRoom(room, { type: 'chat_broadcast', payload: alertMsg });
+        broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+      } else if (msg.type === 'metro_robbery_complete') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+
+        const lootAdded = Math.max(0, Math.round(Number(msg.payload?.lootAmount ?? player.robberyPotentialCash ?? 25000)));
+        player.isRobbingBank = false;
+        player.carryingLoot = (player.carryingLoot || 0) + lootAdded;
+        player.wantedStars = 5;
+        player.role = 'robber';
+        room.lastActive = Date.now();
+
+        broadcastToRoom(room, {
+          type: 'metro_robbery_escape',
+          payload: {
+            robberId: player.id,
+            robberName: player.name,
+            targetName: player.robberyTargetName || 'Metro City Vault',
+            carryingLoot: player.carryingLoot,
+            x: player.x ?? 0,
+            z: player.z ?? 0,
+          },
+        });
+        broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+        broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+      } else if (msg.type === 'metro_robbery_abort') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        player.isRobbingBank = false;
+        player.wantedStars = Math.max(player.wantedStars || 0, 3);
+        player.role = 'robber';
+        room.lastActive = Date.now();
+        broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+        broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+      } else if (msg.type === 'metro_robbery_laundered') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        executeMetroRobberyLaunderCore(
+          room,
+          player,
+          msg.payload?.lootAmount,
+          msg.payload?.targetName
+        );
+      } else if (msg.type === 'metro_arrest_attempt') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'metro_city') return;
+        const cop = room.players.get(playerId);
+        if (!cop) return;
+        const targetId = String(msg.payload?.targetPlayerId || '').trim();
+        const arrestClientId = msg.payload?.arrestClientId ? String(msg.payload.arrestClientId) : undefined;
+        const res = executeServerAuthoritativeArrest(room, cop, targetId, arrestClientId);
+        if (!res.success) {
+          ws.send(
+            JSON.stringify({
+              type: 'metro_arrest_denied',
+              payload: { message: res.error || 'Arrest failed' },
+            })
+          );
+        }
+      } else if (msg.type === 'heist_create_room') {
+        handleDisconnect(ws);
+        const { room, playerId, code } = createHeistRoomCore(msg.payload || {}, ws);
+        boundPlayerId = playerId;
+        boundCode = code;
+        ws.send(
+          JSON.stringify({
+            type: 'heist_room_created',
+            payload: { room: getPublicRoomState(room), yourId: playerId, playerId },
+          })
+        );
+      } else if (msg.type === 'heist_join_room') {
+        handleDisconnect(ws);
+        const res = joinHeistRoomCore(msg.payload || {}, ws);
+        if (!res.success || !res.room || !res.playerId) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Failed to join Heist Arena.' } }));
+          return;
+        }
+        boundPlayerId = res.playerId;
+        boundCode = res.room.code;
+        ws.send(
+          JSON.stringify({
+            type: 'heist_room_joined',
+            payload: { room: getPublicRoomState(res.room), yourId: res.playerId, playerId: res.playerId },
+          })
+        );
+      } else if (msg.type === 'heist_update_config') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || !room.heistArena) return;
+        if (room.hostId !== playerId || room.heistArena.matchState !== 'lobby') return;
+        const p = msg.payload || {};
+        if (p.style === '1v1' || p.style === 'solos') {
+          room.heistArena.style = p.style;
+          room.heistArena.roundDurationSec = 0;
+          room.maxPlayers = p.style === '1v1' ? 2 : Math.max(room.players.size, Math.min(16, Number(p.maxPlayers ?? room.maxPlayers)));
+        }
+        if (typeof p.maxPlayers === 'number' && room.heistArena.style === 'solos') {
+          room.maxPlayers = Math.max(Math.max(2, room.players.size), Math.min(16, p.maxPlayers));
+        }
+        if (p.targetId) {
+          room.heistArena.targetId = String(p.targetId).slice(0, 64);
+          room.heistArena.targetName = String(p.targetName || room.heistArena.targetName).slice(0, 80);
+          room.heistArena.targetCategory =
+            p.targetCategory === 'JEWELRY' ||
+            p.targetCategory === 'STORE' ||
+            p.targetCategory === 'HOUSE' ||
+            p.targetCategory === 'BANK'
+              ? p.targetCategory
+              : 'ARENA';
+          room.heistArena.payoutCash = Math.max(0, Math.round(Number(p.payoutCash ?? room.heistArena.payoutCash ?? 0)));
+          room.heistArena.streetLocation = String(p.streetLocation || room.heistArena.streetLocation).slice(0, 80);
+          room.heistArena.icon = String(p.icon || '🏭').slice(0, 8);
+          room.circuitId = room.heistArena.targetId;
+        }
+        const isPureArenaNow =
+          room.heistArena.targetCategory === 'ARENA' || room.heistArena.targetId.startsWith('arena_');
+        if (isPureArenaNow) {
+          room.heistArena.botsEnabled = false;
+          room.aiPoliceEnabled = false;
+        } else if (typeof p.botsEnabled === 'boolean') {
+          room.heistArena.botsEnabled = p.botsEnabled;
+          room.aiPoliceEnabled = p.botsEnabled;
+        }
+        room.lastActive = Date.now();
+        broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+      } else if (msg.type === 'heist_toggle_ready') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena') return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        player.isReady = typeof msg.payload?.isReady === 'boolean' ? msg.payload.isReady : !player.isReady;
+        broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+      } else if (msg.type === 'heist_start_match') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena') return;
+        if (room.hostId !== playerId) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: 'Only the host can start the Heist match.' } }));
+          return;
+        }
+        const res = startHeistMatchCore(room, {
+          vaults: msg.payload?.vaults,
+          bots: msg.payload?.bots,
+        });
+        if (!res.success) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Could not start match.' } }));
+        }
+      } else if (msg.type === 'heist_rematch') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || !room.heistArena) return;
+        if (room.hostId !== playerId) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: 'Only the host can restart the round.' } }));
+          return;
+        }
+        room.heistArena.roundNumber += 1;
+        if (msg.payload?.immediateStart) {
+          startHeistMatchCore(room, {
+            vaults: msg.payload?.vaults,
+            bots: msg.payload?.bots,
+          });
+        } else {
+          room.heistArena.matchState = 'lobby';
+          room.heistArena.winnerId = null;
+          room.heistArena.winnerName = null;
+          room.heistArena.winReason = null;
+          room.status = 'lobby';
+          for (const pl of room.players.values()) {
+            pl.arenaHp = 100;
+            pl.arenaAlive = true;
+            pl.arenaKills = 0;
+            pl.arenaDeaths = 0;
+            pl.arenaLootCash = 0;
+            pl.arenaDamageDealt = 0;
+            pl.arenaRespawnAt = 0;
+            pl.arenaSpawnProtectedUntil = 0;
+          }
+          broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+        }
+      } else if (msg.type === 'heist_player_state') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || !room.heistArena) return;
+        const player = room.players.get(playerId);
+        if (!player) return;
+        const p = msg.payload || {};
+        player.lastActive = Date.now();
+        if (typeof p.floor === 'number') player.arenaFloor = p.floor;
+        if (typeof p.x === 'number') player.arenaX = p.x;
+        if (typeof p.y === 'number') player.arenaY = p.y;
+        if (typeof p.aimAngle === 'number') player.arenaAimAngle = p.aimAngle;
+        if (typeof p.walkCycle === 'number') player.arenaWalkCycle = p.walkCycle;
+
+        broadcastToRoom(
+          room,
+          {
+            type: 'heist_peer_state',
+            payload: {
+              playerId: player.id,
+              name: player.name,
+              color: player.arenaColor || '#facc15',
+              floor: player.arenaFloor ?? 1,
+              x: player.arenaX ?? 180,
+              y: player.arenaY ?? 420,
+              aimAngle: player.arenaAimAngle ?? 0,
+              walkCycle: player.arenaWalkCycle ?? 0,
+              hp: player.arenaHp ?? 100,
+              maxHp: player.arenaMaxHp ?? 100,
+              alive: Boolean(player.arenaAlive),
+              kills: player.arenaKills ?? 0,
+              lootCash: player.arenaLootCash ?? 0,
+            },
+          },
+          ws
+        );
+      } else if (msg.type === 'heist_shoot') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
+        const player = room.players.get(playerId);
+        if (!player || !player.arenaAlive) return;
+        const p = msg.payload || {};
+        broadcastToRoom(
+          room,
+          {
+            type: 'heist_peer_shoot',
+            payload: {
+              playerId: player.id,
+              color: player.arenaColor || '#facc15',
+              floor: Number(p.floor ?? player.arenaFloor ?? 1),
+              x: Number(p.x ?? player.arenaX ?? 0),
+              y: Number(p.y ?? player.arenaY ?? 0),
+              vx: Number(p.vx ?? 0),
+              vy: Number(p.vy ?? 0),
+            },
+          },
+          ws
+        );
+      } else if (msg.type === 'heist_hit_player') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const shooterId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const targetId = String(msg.payload?.targetPlayerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
+        const shooter = room.players.get(shooterId);
+        const target = room.players.get(targetId);
+        if (!shooter || !target || shooter.id === target.id) return;
+        if (!shooter.arenaAlive || !target.arenaAlive) return;
+        if ((shooter.arenaFloor ?? 1) !== (target.arenaFloor ?? 1)) return;
+
+        const now = Date.now();
+        if (target.arenaSpawnProtectedUntil && now < target.arenaSpawnProtectedUntil) return;
+        if (target.lastArenaHitRecvAt && now - target.lastArenaHitRecvAt < 55) return;
+        target.lastArenaHitRecvAt = now;
+
+        const dmg = Math.max(10, Math.min(35, Math.round(Number(msg.payload?.damage ?? 25))));
+        target.arenaHp = Math.max(0, (target.arenaHp ?? 100) - dmg);
+        shooter.arenaDamageDealt = (shooter.arenaDamageDealt ?? 0) + dmg;
+        room.lastActive = now;
+
+        if (target.arenaHp <= 0) {
+          target.arenaAlive = false;
+          target.arenaDeaths = (target.arenaDeaths ?? 0) + 1;
+          target.arenaRespawnAt = 0;
+          shooter.arenaKills = (shooter.arenaKills ?? 0) + 1;
+
+          broadcastToRoom(room, {
+            type: 'heist_player_eliminated',
+            payload: {
+              targetId: target.id,
+              targetName: target.name,
+              killerId: shooter.id,
+              killerName: shooter.name,
+              killerKills: shooter.arenaKills,
+              killerLootCash: shooter.arenaLootCash ?? 0,
+              bountyAwarded: 0,
+              respawnInMs: 0,
+              targetDeaths: target.arenaDeaths,
+              floor: target.arenaFloor ?? 1,
+              x: target.arenaX ?? 0,
+              y: target.arenaY ?? 0,
+            },
+          });
+          broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+          checkHeistMatchEndConditions(room);
+        } else {
+          broadcastToRoom(room, {
+            type: 'heist_player_damaged',
+            payload: {
+              targetId: target.id,
+              shooterId: shooter.id,
+              hp: target.arenaHp,
+              maxHp: target.arenaMaxHp ?? 100,
+            },
+          });
+        }
+      } else if (msg.type === 'heist_bot_kill') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const botId = Number(msg.payload?.botId);
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
+        const player = room.players.get(playerId);
+        if (!player || !player.arenaAlive) return;
+        const bot = room.heistArena.bots.find((b) => b.id === botId);
+        if (!bot || !bot.alive) return;
+        bot.alive = false;
+        bot.respawnAt = 0;
+        broadcastToRoom(room, {
+          type: 'heist_bot_killed',
+          payload: { botId: bot.id, floor: bot.floor, killerId: player.id, killerName: player.name, respawnInMs: 0 },
+        });
+        const remainingOnFloor = room.heistArena.bots.filter((b) => b.alive && b.floor === bot.floor).length;
+        if (remainingOnFloor === 0 && room.heistArena.vaults.length > 0) {
+          for (const v of room.heistArena.vaults) {
+            if (v.floor === bot.floor && !v.unlocked) {
+              v.unlocked = true;
+              broadcastToRoom(room, {
+                type: 'heist_vault_unlocked',
+                payload: { vaultId: v.id, floor: v.floor, label: v.label },
+              });
+            }
+          }
+        }
+      } else if (msg.type === 'heist_claim_vault') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const vaultId = String(msg.payload?.vaultId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
+        const player = room.players.get(playerId);
+        if (!player || !player.arenaAlive) return;
+        const vault = room.heistArena.vaults.find((v) => v.id === vaultId);
+        if (!vault || !vault.unlocked || vault.lootedBy) return;
+
+        vault.lootedBy = player.id;
+        vault.lootedByName = player.name;
+        player.arenaLootCash = (player.arenaLootCash ?? 0) + vault.cashShare;
+        broadcastToRoom(room, {
+          type: 'heist_vault_claimed',
+          payload: {
+            vaultId: vault.id,
+            floor: vault.floor,
+            label: vault.label,
+            cashShare: vault.cashShare,
+            claimerId: player.id,
+            claimerName: player.name,
+          },
+        });
+        broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+      } else if (msg.type === 'heist_extract_win') {
+        const link = socketToRoom.get(ws);
+        const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
+        const playerId = link?.playerId || String(msg.payload?.playerId || '').trim();
+        const room = rooms.get(code);
+        if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
+        const player = room.players.get(playerId);
+        if (!player || !player.arenaAlive) return;
+        const allVaultsLooted =
+          room.heistArena.vaults.length > 0 && room.heistArena.vaults.every((v) => Boolean(v.lootedBy));
+        if (!allVaultsLooted && (player.arenaLootCash || 0) <= 0) return;
+        if (allVaultsLooted) {
+          player.arenaLootCash = (player.arenaLootCash ?? 0) + 5000;
+          finishHeistMatchCore(room, null, 'Vaults Cleared & Extracted — Richest Robber Wins');
+        }
       } else if (msg.type === 'leave_room') {
         handleDisconnect(ws);
       }
@@ -479,6 +2372,18 @@ function handleDisconnect(ws: WebSocket) {
 
   room.players.delete(link.playerId);
 
+  if (room.mode === 'metro_city') {
+    broadcastToRoom(room, {
+      type: 'metro_peer_left',
+      payload: { playerId: link.playerId },
+    });
+  } else if (room.mode === 'heist_arena') {
+    broadcastToRoom(room, {
+      type: 'heist_peer_left',
+      payload: { playerId: link.playerId },
+    });
+  }
+
   if (room.players.size === 0) {
     rooms.delete(link.code);
   } else {
@@ -493,11 +2398,70 @@ function handleDisconnect(ws: WebSocket) {
       type: 'room_updated',
       payload: { room: getPublicRoomState(room) },
     });
+    if (room.mode === 'heist_arena' && room.heistArena?.matchState === 'playing') {
+      checkHeistMatchEndConditions(room);
+    }
   }
 }
 
 // Automatic room closure after 30 minutes of inactivity if no one else joined
 const ROOM_INACTIVITY_LIMIT_MS = 30 * 60 * 1000; // 30 minutes
+
+// 500ms Combat Arena Regeneration + Respawn + Clock check
+setInterval(() => {
+  const now = Date.now();
+  for (const room of rooms.values()) {
+    if (room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') continue;
+    const arena = room.heistArena;
+    let roomChanged = false;
+
+    // Eliminated bots stay dead permanently (they regenerate HP while alive out of combat, but do not respawn)
+
+    // 2. Regenerate / respawn eliminated players after 2.5s
+    for (const pl of room.players.values()) {
+      if (!pl.arenaAlive && pl.arenaRespawnAt && now >= pl.arenaRespawnAt) {
+        pl.arenaAlive = true;
+        pl.arenaHp = pl.arenaMaxHp ?? 100;
+        pl.arenaRespawnAt = 0;
+        pl.arenaSpawnProtectedUntil = now + 1500;
+        pl.lastArenaHitRecvAt = now;
+        pl.arenaSpawnSlot = ((pl.arenaSpawnSlot ?? 0) + 1) % 16;
+        roomChanged = true;
+        broadcastToRoom(room, {
+          type: 'heist_player_respawned',
+          payload: {
+            playerId: pl.id,
+            name: pl.name,
+            hp: pl.arenaHp,
+            maxHp: pl.arenaMaxHp ?? 100,
+            spawnSlot: pl.arenaSpawnSlot,
+          },
+        });
+      } else if (
+        pl.arenaAlive &&
+        (pl.arenaHp ?? 100) < (pl.arenaMaxHp ?? 100) &&
+        now - (pl.lastArenaHitRecvAt || 0) >= 2500
+      ) {
+        pl.arenaHp = Math.min(pl.arenaMaxHp ?? 100, (pl.arenaHp ?? 100) + 6);
+        broadcastToRoom(room, {
+          type: 'heist_player_damaged',
+          payload: {
+            targetId: pl.id,
+            shooterId: 'regen',
+            hp: pl.arenaHp,
+            maxHp: pl.arenaMaxHp ?? 100,
+          },
+        });
+      }
+    }
+
+    if (roomChanged) {
+      broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+    }
+
+    checkHeistMatchEndConditions(room);
+  }
+}, 500);
 
 // Periodic check for expired single-player lobbies
 setInterval(() => {
@@ -516,11 +2480,12 @@ setInterval(() => {
 }, 30000);
 
 // REST Endpoints for Fallback & Universal Compatibility
-// 1. Get all public active multiplayer rooms (filtering out expired single-player lobbies)
+// 1. Get all public active F1 multiplayer rooms (filtering out expired single-player lobbies)
 app.get('/api/rooms', (_req, res) => {
   const now = Date.now();
   const activeRooms = Array.from(rooms.values())
     .filter((r) => {
+      if (r.mode !== 'f1') return false;
       if (r.status !== 'lobby' || r.players.size >= 20) return false;
       // Exclude rooms older than 30 minutes if nobody else joined
       if (r.players.size <= 1 && now - r.createdAt >= ROOM_INACTIVITY_LIMIT_MS) return false;
@@ -530,10 +2495,10 @@ app.get('/api/rooms', (_req, res) => {
   res.json({ success: true, rooms: activeRooms });
 });
 
-// 2. Quick Join or Auto-Matchmaking: joins an open lobby or spins one up seamlessly
+// 2. Quick Join or Auto-Matchmaking: joins an open F1 lobby or spins one up seamlessly
 app.post('/api/rooms/quick-join', (req, res) => {
   const openRoom = Array.from(rooms.values()).find(
-    (r) => r.status === 'lobby' && r.players.size < 20
+    (r) => r.mode === 'f1' && r.status === 'lobby' && r.players.size < 20
   );
 
   if (openRoom) {
@@ -585,6 +2550,371 @@ app.post('/api/rooms/join', (req, res) => {
     playerId: result.playerId,
     room: getPublicRoomState(result.room),
   });
+});
+
+// =========================================================================
+// METRO CITY MULTIPLAYER REST ENDPOINTS (Server Browser, Host, Join, PvP)
+// =========================================================================
+app.get('/api/metro-rooms', (_req, res) => {
+  const now = Date.now();
+  const activeServers = Array.from(rooms.values())
+    .filter((r) => {
+      if (r.mode !== 'metro_city' || !r.isPublic) return false;
+      if (r.players.size === 0) return false;
+      if (r.players.size <= 1 && now - r.createdAt >= ROOM_INACTIVITY_LIMIT_MS) return false;
+      return true;
+    })
+    .map((r) => getPublicRoomState(r));
+  res.json({ success: true, rooms: activeServers });
+});
+
+app.post('/api/metro-rooms/create', (req, res) => {
+  const { room, playerId, code } = createMetroServerCore(req.body);
+  res.json({
+    success: true,
+    code,
+    yourId: playerId,
+    playerId,
+    room: getPublicRoomState(room),
+  });
+});
+
+app.post('/api/metro-rooms/join', (req, res) => {
+  const result = joinMetroServerCore(req.body);
+  if (!result.success || !result.room || !result.playerId) {
+    return res.status(400).json({ success: false, error: result.error || 'Failed to join Metro City server.' });
+  }
+  res.json({
+    success: true,
+    code: result.room.code,
+    yourId: result.playerId,
+    playerId: result.playerId,
+    room: getPublicRoomState(result.room),
+  });
+});
+
+app.post('/api/metro-rooms/quick-join', (req, res) => {
+  const openServer = Array.from(rooms.values()).find(
+    (r) => r.mode === 'metro_city' && r.isPublic && r.players.size < r.maxPlayers
+  );
+  if (openServer) {
+    const result = joinMetroServerCore({ ...req.body, code: openServer.code });
+    if (result.success && result.room && result.playerId) {
+      return res.json({
+        success: true,
+        code: result.room.code,
+        yourId: result.playerId,
+        playerId: result.playerId,
+        room: getPublicRoomState(result.room),
+        isNew: false,
+      });
+    }
+  }
+  const { room, playerId, code } = createMetroServerCore(req.body);
+  return res.json({
+    success: true,
+    code,
+    yourId: playerId,
+    playerId,
+    room: getPublicRoomState(room),
+    isNew: true,
+  });
+});
+
+app.post('/api/metro-rooms/:code/telemetry', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'metro_city') {
+    return res.status(404).json({ success: false, error: 'Metro City server not found' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const player = room.players.get(playerId);
+  if (player) {
+    updateMetroPlayerTelemetryCore(room, player, req.body || {});
+  }
+  const peers = Array.from(room.players.values())
+    .filter((p) => p.id !== playerId)
+    .map((p) => buildMetroPeerTelemetryPacket(p));
+  res.json({ success: true, peers, room: getPublicRoomState(room) });
+});
+
+app.post('/api/metro-rooms/:code/arrest', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'metro_city') {
+    return res.status(404).json({ success: false, error: 'Metro City server not found' });
+  }
+  const copId = String(req.body?.playerId || '').trim();
+  const targetPlayerId = String(req.body?.targetPlayerId || '').trim();
+  const arrestClientId = req.body?.arrestClientId ? String(req.body.arrestClientId) : undefined;
+  const cop = room.players.get(copId);
+  if (!cop) {
+    return res.status(403).json({ success: false, error: 'You are not connected to this Metro City server.' });
+  }
+  const result = executeServerAuthoritativeArrest(room, cop, targetPlayerId, arrestClientId);
+  if (!result.success) {
+    return res.status(400).json({ success: false, error: result.error });
+  }
+  res.json({ success: true, arrest: result.arrestData });
+});
+
+app.post('/api/metro-rooms/:code/robbery', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'metro_city') {
+    return res.status(404).json({ success: false, error: 'Metro City server not found' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const player = room.players.get(playerId);
+  if (!player) {
+    return res.status(404).json({ success: false, error: 'Player not found in server' });
+  }
+  const action = String(req.body?.action || '');
+  if (action === 'start') {
+    if (player.isPoliceOnDuty || player.role === 'cop') {
+      return res.status(400).json({ success: false, error: 'Officers cannot commit robberies.' });
+    }
+    player.isRobbingBank = true;
+    player.role = 'robber';
+    player.wantedStars = 5;
+    player.robberyTargetId = String(req.body?.targetId || 'bank_central').slice(0, 64);
+    player.robberyTargetName = String(req.body?.targetName || 'Metro City Bank').slice(0, 80);
+    player.robberyX = typeof req.body?.x === 'number' ? req.body.x : (player.x ?? 1255);
+    player.robberyZ = typeof req.body?.z === 'number' ? req.body.z : (player.z ?? -245);
+    player.robberyPotentialCash = Math.max(1000, Math.round(Number(req.body?.potentialCash || 25000)));
+    player.robberyStartedAt = Date.now();
+    const crewMembers = player.crewId ? getMetroCrewMembers(room, player.crewId) : [];
+    broadcastToRoom(room, {
+      type: 'metro_robbery_alert',
+      payload: {
+        robberId: player.id,
+        robberName: player.name,
+        crewId: player.crewId || undefined,
+        crewName: player.crewName || undefined,
+        crewSize: Math.max(1, crewMembers.length),
+        targetId: player.robberyTargetId,
+        targetName: player.robberyTargetName,
+        category: String(req.body?.category || 'BANK').slice(0, 24),
+        x: player.robberyX,
+        z: player.robberyZ,
+        potentialCash: player.robberyPotentialCash,
+        startedAt: player.robberyStartedAt,
+      },
+    });
+  } else if (action === 'complete') {
+    const lootAdded = Math.max(0, Math.round(Number(req.body?.lootAmount ?? player.robberyPotentialCash ?? 25000)));
+    player.isRobbingBank = false;
+    player.carryingLoot = (player.carryingLoot || 0) + lootAdded;
+    player.wantedStars = 5;
+    player.role = 'robber';
+  } else if (action === 'abort') {
+    player.isRobbingBank = false;
+    player.wantedStars = Math.max(player.wantedStars || 0, 3);
+    player.role = 'robber';
+  } else if (action === 'laundered') {
+    executeMetroRobberyLaunderCore(
+      room,
+      player,
+      typeof req.body?.lootAmount === 'number' ? req.body.lootAmount : undefined,
+      typeof req.body?.targetName === 'string' ? req.body.targetName : undefined
+    );
+    return res.json({ success: true, room: getPublicRoomState(room) });
+  }
+  broadcastToRoom(room, { type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(player) });
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+  res.json({ success: true, room: getPublicRoomState(room) });
+});
+
+app.post('/api/metro-rooms/:code/crew', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'metro_city') {
+    return res.status(404).json({ success: false, error: 'Metro City server not found' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const player = room.players.get(playerId);
+  if (!player) {
+    return res.status(404).json({ success: false, error: 'Player not found in server' });
+  }
+  const action = req.body?.action === 'create' ? 'create' : req.body?.action === 'leave' ? 'leave' : 'join';
+  const result = handleMetroCrewActionCore(room, player, action, {
+    crewId: req.body?.crewId,
+    crewName: req.body?.crewName,
+    targetPlayerId: req.body?.targetPlayerId,
+  });
+  if (!result.success) {
+    return res.status(400).json({ success: false, error: result.error || 'Crew action failed' });
+  }
+  res.json({
+    success: true,
+    crewId: result.crewId,
+    crewName: result.crewName,
+    room: getPublicRoomState(room),
+  });
+});
+
+app.post('/api/metro-rooms/:code/role', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'metro_city') {
+    return res.status(404).json({ success: false, error: 'Metro City server not found' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const player = room.players.get(playerId);
+  if (!player) {
+    return res.status(404).json({ success: false, error: 'Player not found in server' });
+  }
+  const desiredRole: MetroRole = req.body?.role === 'cop' ? 'cop' : 'civilian';
+  if (desiredRole === 'cop' && (player.isRobbingBank || (player.carryingLoot || 0) > 0 || (player.wantedStars || 0) > 0)) {
+    return res.status(400).json({ success: false, error: 'Cannot clock in as Police Officer while actively robbing or wanted!' });
+  }
+  player.role = desiredRole;
+  player.isPoliceOnDuty = desiredRole === 'cop';
+  if (desiredRole === 'cop') {
+    player.crewId = undefined;
+    player.crewName = undefined;
+  }
+  if (!player.isPoliceOnDuty) player.sirenActive = false;
+  room.lastActive = Date.now();
+  broadcastToRoom(room, {
+    type: 'metro_peer_state',
+    payload: buildMetroPeerTelemetryPacket(player),
+  });
+  broadcastToRoom(room, {
+    type: 'room_updated',
+    payload: { room: getPublicRoomState(room) },
+  });
+  res.json({ success: true, room: getPublicRoomState(room) });
+});
+
+// =========================================================================
+// ROBBER ARENA MULTIPLAYER REST ENDPOINTS (1v1 Duel & Solos FFA)
+// =========================================================================
+app.get('/api/heist-rooms', (_req, res) => {
+  const now = Date.now();
+  const active = Array.from(rooms.values())
+    .filter((r) => {
+      if (r.mode !== 'heist_arena' || !r.isPublic || !r.heistArena) return false;
+      if (r.players.size === 0) return false;
+      if (r.players.size <= 1 && now - r.createdAt >= ROOM_INACTIVITY_LIMIT_MS) return false;
+      return true;
+    })
+    .map((r) => getPublicRoomState(r));
+  res.json({ success: true, rooms: active });
+});
+
+app.post('/api/heist-rooms/create', (req, res) => {
+  const { room, playerId, code } = createHeistRoomCore(req.body);
+  res.json({
+    success: true,
+    code,
+    yourId: playerId,
+    playerId,
+    room: getPublicRoomState(room),
+  });
+});
+
+app.post('/api/heist-rooms/join', (req, res) => {
+  const result = joinHeistRoomCore(req.body);
+  if (!result.success || !result.room || !result.playerId) {
+    return res.status(400).json({ success: false, error: result.error || 'Failed to join Heist Arena.' });
+  }
+  res.json({
+    success: true,
+    code: result.room.code,
+    yourId: result.playerId,
+    playerId: result.playerId,
+    room: getPublicRoomState(result.room),
+  });
+});
+
+app.post('/api/heist-rooms/quick-join', (req, res) => {
+  const desiredStyle: HeistArenaStyle = req.body?.style === '1v1' ? '1v1' : 'solos';
+  const openRoom = Array.from(rooms.values()).find(
+    (r) =>
+      r.mode === 'heist_arena' &&
+      r.isPublic &&
+      r.heistArena &&
+      r.heistArena.style === desiredStyle &&
+      r.heistArena.matchState === 'lobby' &&
+      r.players.size < r.maxPlayers
+  );
+  if (openRoom) {
+    const result = joinHeistRoomCore({ ...req.body, code: openRoom.code });
+    if (result.success && result.room && result.playerId) {
+      return res.json({
+        success: true,
+        code: result.room.code,
+        yourId: result.playerId,
+        playerId: result.playerId,
+        room: getPublicRoomState(result.room),
+        isNew: false,
+      });
+    }
+  }
+  const { room, playerId, code } = createHeistRoomCore(req.body);
+  return res.json({
+    success: true,
+    code,
+    yourId: playerId,
+    playerId,
+    room: getPublicRoomState(room),
+    isNew: true,
+  });
+});
+
+app.post('/api/heist-rooms/:code/start', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena') {
+    return res.status(404).json({ success: false, error: 'Heist Arena room not found.' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  if (room.hostId !== playerId) {
+    return res.status(403).json({ success: false, error: 'Only the host can start the match.' });
+  }
+  const result = startHeistMatchCore(room, {
+    vaults: req.body?.vaults,
+    bots: req.body?.bots,
+  });
+  if (!result.success) {
+    return res.status(400).json({ success: false, error: result.error });
+  }
+  res.json({ success: true, room: getPublicRoomState(room) });
+});
+
+app.post('/api/heist-rooms/:code/rematch', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena' || !room.heistArena) {
+    return res.status(404).json({ success: false, error: 'Heist Arena room not found.' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  if (room.hostId !== playerId) {
+    return res.status(403).json({ success: false, error: 'Only the host can rematch.' });
+  }
+  room.heistArena.roundNumber += 1;
+  if (req.body?.immediateStart) {
+    startHeistMatchCore(room, { vaults: req.body?.vaults, bots: req.body?.bots });
+  } else {
+    room.heistArena.matchState = 'lobby';
+    room.heistArena.winnerId = null;
+    room.heistArena.winnerName = null;
+    room.heistArena.winReason = null;
+    room.status = 'lobby';
+    for (const pl of room.players.values()) {
+      pl.arenaHp = 100;
+      pl.arenaAlive = true;
+      pl.arenaKills = 0;
+      pl.arenaDeaths = 0;
+      pl.arenaLootCash = 0;
+      pl.arenaDamageDealt = 0;
+      pl.arenaRespawnAt = 0;
+      pl.arenaSpawnProtectedUntil = 0;
+    }
+    broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+  }
+  res.json({ success: true, room: getPublicRoomState(room) });
 });
 
 // Cloud Career Persistence Backend Store (100% Guaranteed sync fallback)
@@ -1869,6 +4199,17 @@ app.post('/api/rooms/:code/leave', (req, res) => {
   const room = rooms.get(code);
   if (room && playerId) {
     room.players.delete(playerId);
+    if (room.mode === 'metro_city') {
+      broadcastToRoom(room, {
+        type: 'metro_peer_left',
+        payload: { playerId },
+      });
+    } else if (room.mode === 'heist_arena') {
+      broadcastToRoom(room, {
+        type: 'heist_peer_left',
+        payload: { playerId },
+      });
+    }
     if (room.players.size === 0) {
       rooms.delete(code);
     } else {
@@ -1883,6 +4224,9 @@ app.post('/api/rooms/:code/leave', (req, res) => {
         type: 'room_updated',
         payload: { room: getPublicRoomState(room) },
       });
+      if (room.mode === 'heist_arena' && room.heistArena?.matchState === 'playing') {
+        checkHeistMatchEndConditions(room);
+      }
     }
   }
   res.json({ success: true });
@@ -1911,15 +4255,25 @@ async function startServer() {
     : 3000;
 
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-      },
-      appType: 'spa',
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: null,
+        },
+        appType: 'spa',
+      })
+    );
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
     });
-    app.use(vite.middlewares);
+    app.use((req, res, next) => {
+      vitePromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (_req, res) => {
