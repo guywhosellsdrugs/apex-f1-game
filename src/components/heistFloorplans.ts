@@ -252,6 +252,15 @@ export function getAutoArenaNpcCount(map: CombatArenaMapSpec, rankTierIndex = 0)
   return Math.max(4, Math.min(11, base + rankBoost));
 }
 
+export function pickRandomArenaMap(excludeMapId?: string): CombatArenaMapSpec {
+  const pool =
+    excludeMapId && ARENA_MAPS_CATALOG.length > 1
+      ? ARENA_MAPS_CATALOG.filter((m) => m.id !== excludeMapId)
+      : ARENA_MAPS_CATALOG;
+  const idx = Math.floor(Math.random() * pool.length);
+  return pool[idx] || ARENA_MAPS_CATALOG[0];
+}
+
 export function getPoliceBreachCount(
   category: FloorplanTargetDescriptor['category'],
   payoutCash: number

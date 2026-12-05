@@ -55,12 +55,12 @@ const STORAGE_KEY = 'apex26_graphics_quality_v2';
 export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
   dynamic_conservative: {
     id: 'dynamic_conservative',
-    label: 'Conservative Dynamic (60+ FPS Locked · Auto Resolution Scale · Never <60 FPS)',
-    shortLabel: 'Conservative Dynamic',
+    label: '60+ FPS Locked (Auto Resolution & Render Distance · Zero Lag)',
+    shortLabel: '60+ FPS Locked',
     hudButtonLabel: 'Dyn: 60+ Locked',
     badge: '60+ FPS LOCKED',
     description:
-      'Hard-locks 60+ FPS at all times so frame rate never drops below 60 FPS, automatically scaling render resolution (even if slightly soft), draw distance, chunks, and LODs.',
+      'Monitors frame time continuously and automatically reduces render distance, resolution scale (down to 0.38x), scenery, and chunk load whenever the device struggles to stay at 60+ FPS.',
     maxPixelRatio: 1.0,
     antialias: false,
     shadowsEnabled: false,
@@ -81,12 +81,12 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
   },
   dynamic_aggressive: {
     id: 'dynamic_aggressive',
-    label: 'Aggressive Dynamic (High Quality + Hard Playable Floor · Never <40 FPS · Uncapped)',
-    shortLabel: 'Aggressive Dynamic',
+    label: 'High Quality + 60 FPS Guard (Auto Render Distance & Scale · Uncapped)',
+    shortLabel: 'Dynamic Quality',
     hudButtonLabel: 'Dyn: Quality',
-    badge: 'HIGH QUALITY · PLAYABLE FLOOR',
+    badge: 'HIGH QUALITY · 60 FPS GUARD',
     description:
-      'Keeps maximum detail, full circuit scenery, and multi-point lighting active as long as possible while enforcing a hard playability floor so FPS never drops into the 20–30 FPS range. Uncapped max FPS on fast GPUs.',
+      'Keeps maximum detail, full scenery, and lighting active while automatically trimming render distance and resolution scale if the device struggles below target FPS. Uncapped max FPS on fast GPUs.',
     maxPixelRatio: 1.4,
     antialias: true,
     shadowsEnabled: false,

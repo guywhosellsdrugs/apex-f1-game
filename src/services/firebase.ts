@@ -11,6 +11,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   setDoc,
   getDoc,
@@ -47,6 +48,13 @@ import {
   mergeMetroCitySlotLists,
 } from '../game/cityTrafficBuilder';
 import { CarModConfig, normalizeCarModConfig } from '../game/carMods';
+import {
+  ArenaRankProfile,
+  getRankInfoForRp,
+  loadArenaRankProfile,
+  saveArenaRankProfile,
+  mergeArenaRankProfiles,
+} from '../game/arenaRanks';
 
 // Universal Environment Resolution:
 // Supports:
@@ -109,11 +117,33 @@ export function isFirebaseConfigured(): boolean {
 // Initialize Firebase App
 export const app = !getApps().length ? initializeApp(resolvedFirebaseConfig) : getApp();
 
-// Cloud Firestore initialization
-export const db: Firestore =
+// Cloud Firestore initialization (use force long-polling in browser to avoid WebChannel proxy/iframe 10s stalls)
+const targetFirestoreDatabaseId =
   resolvedFirebaseConfig.firestoreDatabaseId && resolvedFirebaseConfig.firestoreDatabaseId !== '(default)'
-    ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
+    ? resolvedFirebaseConfig.firestoreDatabaseId
+    : undefined;
+
+function initFirestoreClient(): Firestore {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          ignoreUndefinedProperties: true,
+        },
+        targetFirestoreDatabaseId
+      );
+    } catch {
+      // Fallback if Firestore instance was already initialized (e.g. HMR)
+    }
+  }
+  return targetFirestoreDatabaseId
+    ? getFirestore(app, targetFirestoreDatabaseId)
     : getFirestore(app);
+}
+
+export const db: Firestore = initFirestoreClient();
 
 // Realtime Database initialization: only initialize when a valid URL is provided to prevent fatal parser errors
 export let rtdb: Database | null = null;
@@ -253,10 +283,32 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
 // Connection test on boot
 export async function testConnection(): Promise<boolean> {
-  try {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  const attemptProbe = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
+  };
+  try {
+    await attemptProbe();
     return true;
-  } catch (error) {
+  } catch (firstError) {
+    const firstMsg = firstError instanceof Error ? firstError.message : String(firstError);
+    if (firstMsg.includes('the client is offline') || firstMsg.includes('unavailable')) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return false;
+      }
+      try {
+        await attemptProbe();
+        return true;
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration (Firestore client offline).');
+        }
+        return false;
+      }
+    }
     return false;
   }
 }
@@ -290,10 +342,9 @@ export async function checkFirebaseDiagnostics(): Promise<FirebaseDiagnosticRepo
     rtdbStatus: 'not_configured',
   };
 
-  // 1. Test Firestore
+  // 1. Test Firestore live server connectivity
   try {
-    const testDoc = doc(db, 'users', user?.uid || 'diagnostic_check');
-    await getDoc(testDoc);
+    await getDocFromServer(doc(db, 'test', 'connection'));
     report.firestoreStatus = 'connected';
     report.firestoreDetails = 'Cloud Firestore is reachable and rules permit reads.';
   } catch (err: any) {
@@ -410,6 +461,7 @@ export interface CloudCareerData {
   activeCareerSlotId?: string;
   activeMetroCitySlotId?: string;
   careerSlotsJson?: string;
+  arenaRank?: ArenaRankProfile;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -422,6 +474,17 @@ export function getPersistentClientUid(): string {
     localStorage.setItem('apex26_driver_uid', uid);
   }
   return uid;
+}
+
+export async function ensureFirebaseUserForMultiplayer(): Promise<string> {
+  if (auth.currentUser?.uid) return auth.currentUser.uid;
+  if (isFirebaseConfigured()) {
+    try {
+      const cred = await signInAnonymously(auth);
+      if (cred.user?.uid) return cred.user.uid;
+    } catch {}
+  }
+  return getPersistentClientUid();
 }
 
 export interface CloudSaveResult {
@@ -695,8 +758,437 @@ export async function getCircuitLeaderboard(circuitId: string, limitCount = 10):
         }
       } catch {}
     }
-    return [];
+  return [];
   }
+}
+
+// =========================================================================
+// GRAND PRIX RACE RESULTS ARCHIVE (/raceResults/{resultId})
+// =========================================================================
+export interface CloudRaceResultRecord {
+  circuitId: string;
+  driverName: string;
+  teamId?: string;
+  position: number;
+  totalLaps?: number;
+  totalTimeSeconds?: number;
+  bestLapSeconds?: number;
+  pointsAwarded?: number;
+}
+
+export async function saveRaceResultToCloud(record: CloudRaceResultRecord): Promise<boolean> {
+  let user = auth.currentUser;
+  if (!user && isFirebaseConfigured()) {
+    user = await signInAsGuest();
+  }
+  if (!user) return false;
+
+  const cleanCircuit = String(record.circuitId || 'bahrain').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 64) || 'bahrain';
+  const resultId = `gp_${user.uid.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 48)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const payload = {
+    circuitId: cleanCircuit,
+    userId: user.uid,
+    driverName: String(record.driverName || 'Driver').trim().slice(0, 80) || 'Driver',
+    teamId: String(record.teamId || 'haas').slice(0, 64),
+    position: Math.max(1, Math.min(20, Math.round(Number(record.position || 20)))),
+    totalLaps: Math.max(1, Math.min(100, Math.round(Number(record.totalLaps || 5)))),
+    ...(typeof record.totalTimeSeconds === 'number' && Number.isFinite(record.totalTimeSeconds)
+      ? { totalTimeSeconds: Number(record.totalTimeSeconds.toFixed(3)) }
+      : {}),
+    ...(typeof record.bestLapSeconds === 'number' && Number.isFinite(record.bestLapSeconds) && record.bestLapSeconds > 0
+      ? { bestLapSeconds: Number(record.bestLapSeconds.toFixed(3)) }
+      : {}),
+    pointsAwarded: Math.max(0, Math.round(Number(record.pointsAwarded || 0))),
+  };
+
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      await setDoc(doc(db, 'raceResults', resultId), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      return true;
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted();
+      } else {
+        console.warn('[Firebase] Race result cloud save notice:', err);
+      }
+    }
+  }
+
+  if (rtdb) {
+    try {
+      await rtdbSet(rtdbRef(rtdb, `raceResults/${user.uid}/${resultId}`), {
+        ...payload,
+        createdAt: Date.now(),
+      });
+      return true;
+    } catch {}
+  }
+
+  return false;
+}
+
+// =========================================================================
+// COMBAT ARENA RANK SYNC (/users/{uid}.arenaRank)
+// =========================================================================
+let lastSyncedArenaRankHash = '';
+
+export async function saveArenaRankToCloud(
+  profile: ArenaRankProfile,
+  isAutoSync = false
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  if (isFirestoreWriteQuotaPaused() && isAutoSync) return false;
+
+  const normalized = mergeArenaRankProfiles(profile, null);
+  const hash = JSON.stringify(normalized);
+  if (isAutoSync && hash === lastSyncedArenaRankHash) return true;
+
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const snap = await getDoc(userRef);
+      if (!snap.exists()) {
+        await setDoc(userRef, {
+          uid: user.uid,
+          displayName: (user.displayName || 'Arena Striker').trim().slice(0, 80) || 'Arena Striker',
+          email: (user.email || '').slice(0, 150),
+          cashBalance: 15000000,
+          arenaRank: normalized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const existing = snap.data() || {};
+        await setDoc(
+          userRef,
+          {
+            uid: existing.uid || user.uid,
+            displayName:
+              (typeof existing.displayName === 'string' && existing.displayName.trim()
+                ? existing.displayName
+                : user.displayName || 'Arena Striker'
+              ).slice(0, 80),
+            cashBalance: typeof existing.cashBalance === 'number' ? existing.cashBalance : 15000000,
+            arenaRank: normalized,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      lastSyncedArenaRankHash = hash;
+      if (normalized.rp > 0 || normalized.matchesPlayed > 0) {
+        saveArenaLeaderboardToCloud(normalized, undefined, true).catch(() => {});
+      }
+      return true;
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted();
+      } else {
+        console.warn('[Firebase] Arena rank sync notice:', err);
+      }
+    }
+  }
+
+  if (rtdb) {
+    try {
+      await rtdbSet(rtdbRef(rtdb, `users/${user.uid}/arenaRank`), normalized);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+export async function loadArenaRankFromCloud(): Promise<ArenaRankProfile | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid));
+    if (snap.exists()) {
+      const data = snap.data();
+      if (data?.arenaRank && typeof data.arenaRank === 'object') {
+        return mergeArenaRankProfiles(data.arenaRank, null);
+      }
+    }
+  } catch {}
+  if (rtdb) {
+    try {
+      const snap = await rtdbGet(rtdbRef(rtdb, `users/${user.uid}/arenaRank`));
+      if (snap.exists()) {
+        return mergeArenaRankProfiles(snap.val(), null);
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export async function syncAndMergeArenaRankWithCloud(): Promise<ArenaRankProfile> {
+  const localProfile = loadArenaRankProfile();
+  const cloudProfile = await loadArenaRankFromCloud();
+  if (!cloudProfile) {
+    if (auth.currentUser && (localProfile.matchesPlayed > 0 || localProfile.rp > 0)) {
+      saveArenaRankToCloud(localProfile, true).catch(() => {});
+    }
+    return localProfile;
+  }
+  const merged = mergeArenaRankProfiles(cloudProfile, localProfile);
+  saveArenaRankProfile(merged, false);
+  lastSyncedArenaRankHash = JSON.stringify(cloudProfile);
+  if (JSON.stringify(merged) !== JSON.stringify(cloudProfile)) {
+    saveArenaRankToCloud(merged, true).catch(() => {});
+  } else if (merged.rp > 0 || merged.matchesPlayed > 0) {
+    saveArenaLeaderboardToCloud(merged, undefined, true).catch(() => {});
+  }
+  return merged;
+}
+
+// =========================================================================
+// COMBAT ARENA RP LEADERBOARD (/arenaLeaderboard/{userId})
+// =========================================================================
+export interface ArenaLeaderboardEntry {
+  userId: string;
+  displayName: string;
+  rp: number;
+  tierId: string;
+  tierName: string;
+  wins: number;
+  matchesPlayed: number;
+  totalKills: number;
+  totalDeaths: number;
+  bestMatchKills: number;
+  updatedAt: number;
+  isLocal?: boolean;
+}
+
+const ARENA_CALLSIGN_STORAGE_KEY = 'apex26_arena_callsign_v1';
+let lastSyncedArenaLeaderboardHash = '';
+const knownSyncedArenaLeaderboardUids = new Set<string>();
+
+export function setSavedArenaCallsign(name: string): void {
+  try {
+    const clean = String(name || '').trim().slice(0, 40);
+    if (clean && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ARENA_CALLSIGN_STORAGE_KEY, clean);
+    }
+  } catch {}
+}
+
+export function getSavedArenaCallsign(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const stored = window.localStorage.getItem(ARENA_CALLSIGN_STORAGE_KEY);
+      if (stored && stored.trim()) return stored.trim().slice(0, 40);
+    }
+  } catch {}
+  return '';
+}
+
+export async function saveArenaLeaderboardToCloud(
+  profile: ArenaRankProfile,
+  displayNameOverride?: string,
+  isAutoSync = false
+): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  if (isFirestoreWriteQuotaPaused() && isAutoSync) return false;
+
+  if (displayNameOverride && displayNameOverride.trim()) {
+    setSavedArenaCallsign(displayNameOverride);
+  }
+
+  let normalized = mergeArenaRankProfiles(profile, null);
+  const resolvedName = (
+    (displayNameOverride && displayNameOverride.trim()) ||
+    getSavedArenaCallsign() ||
+    user.displayName ||
+    'Arena Striker'
+  )
+    .trim()
+    .slice(0, 80) || 'Arena Striker';
+
+  const lbRef = doc(db, 'arenaLeaderboard', user.uid);
+
+  if (!isFirestoreWriteQuotaPaused()) {
+    try {
+      if (!knownSyncedArenaLeaderboardUids.has(user.uid)) {
+        const existingSnap = await getDoc(lbRef);
+        if (existingSnap.exists()) {
+          const existingData = existingSnap.data() || {};
+          normalized = mergeArenaRankProfiles(normalized, {
+            rp: existingData.rp,
+            matchesPlayed: existingData.matchesPlayed,
+            wins: existingData.wins,
+            totalKills: existingData.totalKills,
+            totalDeaths: existingData.totalDeaths,
+            bestMatchKills: existingData.bestMatchKills,
+          });
+          saveArenaRankProfile(normalized, false);
+        }
+        knownSyncedArenaLeaderboardUids.add(user.uid);
+      }
+
+      const rankTier = getRankInfoForRp(normalized.rp).tier;
+      const hash = JSON.stringify({ ...normalized, displayName: resolvedName });
+      if (isAutoSync && hash === lastSyncedArenaLeaderboardHash) return true;
+
+      const payload = {
+        userId: user.uid,
+        displayName: resolvedName,
+        rp: Math.max(0, Math.min(10000000, Math.round(normalized.rp))),
+        tierId: rankTier.id.slice(0, 40),
+        tierName: rankTier.name.slice(0, 40),
+        wins: Math.max(0, Math.min(1000000, Math.round(normalized.wins))),
+        matchesPlayed: Math.max(0, Math.min(1000000, Math.round(normalized.matchesPlayed))),
+        totalKills: Math.max(0, Math.min(1000000, Math.round(normalized.totalKills))),
+        totalDeaths: Math.max(0, Math.min(1000000, Math.round(normalized.totalDeaths))),
+        bestMatchKills: Math.max(0, Math.min(10000, Math.round(normalized.bestMatchKills))),
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(lbRef, payload, { merge: true });
+      lastSyncedArenaLeaderboardHash = hash;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('arena-leaderboard-updated'));
+      }
+      return true;
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted();
+      } else {
+        console.warn('[Firebase] Arena leaderboard sync notice:', err);
+      }
+    }
+  }
+
+  if (rtdb) {
+    try {
+      const rankTier = getRankInfoForRp(normalized.rp).tier;
+      await rtdbSet(rtdbRef(rtdb, `arenaLeaderboard/${user.uid}`), {
+        userId: user.uid,
+        displayName: resolvedName,
+        rp: normalized.rp,
+        tierId: rankTier.id,
+        tierName: rankTier.name,
+        wins: normalized.wins,
+        matchesPlayed: normalized.matchesPlayed,
+        totalKills: normalized.totalKills,
+        totalDeaths: normalized.totalDeaths,
+        bestMatchKills: normalized.bestMatchKills,
+        updatedAt: Date.now(),
+      });
+      return true;
+    } catch {}
+  }
+
+  return false;
+}
+
+export async function loadArenaRpLeaderboard(maxEntries = 25): Promise<ArenaLeaderboardEntry[]> {
+  const byUserId = new Map<string, ArenaLeaderboardEntry>();
+  const safeLimit = Math.max(5, Math.min(50, Math.round(maxEntries)));
+
+  try {
+    const q = query(
+      collection(db, 'arenaLeaderboard'),
+      orderBy('rp', 'desc'),
+      limit(safeLimit)
+    );
+    const snap = await getDocs(q);
+    snap.docs.forEach((d) => {
+      const raw = d.data() || {};
+      const uid = String(raw.userId || d.id).trim();
+      if (!uid) return;
+      const rpVal = Math.max(0, Math.round(Number(raw.rp || 0)));
+      const tier = getRankInfoForRp(rpVal).tier;
+      byUserId.set(uid, {
+        userId: uid,
+        displayName: String(raw.displayName || 'Arena Striker').trim().slice(0, 80) || 'Arena Striker',
+        rp: rpVal,
+        tierId: String(raw.tierId || tier.id),
+        tierName: String(raw.tierName || tier.name),
+        wins: Math.max(0, Math.round(Number(raw.wins || 0))),
+        matchesPlayed: Math.max(0, Math.round(Number(raw.matchesPlayed || 0))),
+        totalKills: Math.max(0, Math.round(Number(raw.totalKills || 0))),
+        totalDeaths: Math.max(0, Math.round(Number(raw.totalDeaths || 0))),
+        bestMatchKills: Math.max(0, Math.round(Number(raw.bestMatchKills || 0))),
+        updatedAt: toMillis(raw.updatedAt, Date.now()),
+        isLocal: Boolean(auth.currentUser && auth.currentUser.uid === uid),
+      });
+    });
+  } catch (err) {
+    console.warn('[Firebase] Arena leaderboard Firestore load fallback:', err);
+  }
+
+  if (byUserId.size === 0 && rtdb) {
+    try {
+      const snap = await rtdbGet(rtdbRef(rtdb, 'arenaLeaderboard'));
+      if (snap.exists()) {
+        const rawMap = snap.val() || {};
+        Object.entries(rawMap).forEach(([k, val]: [string, any]) => {
+          if (!val || typeof val !== 'object') return;
+          const uid = String(val.userId || k).trim();
+          const rpVal = Math.max(0, Math.round(Number(val.rp || 0)));
+          const tier = getRankInfoForRp(rpVal).tier;
+          byUserId.set(uid, {
+            userId: uid,
+            displayName: String(val.displayName || 'Arena Striker').trim().slice(0, 80) || 'Arena Striker',
+            rp: rpVal,
+            tierId: String(val.tierId || tier.id),
+            tierName: String(val.tierName || tier.name),
+            wins: Math.max(0, Math.round(Number(val.wins || 0))),
+            matchesPlayed: Math.max(0, Math.round(Number(val.matchesPlayed || 0))),
+            totalKills: Math.max(0, Math.round(Number(val.totalKills || 0))),
+            totalDeaths: Math.max(0, Math.round(Number(val.totalDeaths || 0))),
+            bestMatchKills: Math.max(0, Math.round(Number(val.bestMatchKills || 0))),
+            updatedAt: toMillis(val.updatedAt, Date.now()),
+            isLocal: Boolean(auth.currentUser && auth.currentUser.uid === uid),
+          });
+        });
+      }
+    } catch {}
+  }
+
+  // Always include local player standing accurately if they have played or signed in
+  const localProfile = loadArenaRankProfile();
+  const localUid = auth.currentUser?.uid || 'local_player';
+  const existingLocal = byUserId.get(localUid);
+  if (!existingLocal || localProfile.rp > existingLocal.rp) {
+    if (localProfile.rp > 0 || localProfile.matchesPlayed > 0 || auth.currentUser) {
+      const localTier = getRankInfoForRp(localProfile.rp).tier;
+      const localName =
+        getSavedArenaCallsign() ||
+        auth.currentUser?.displayName ||
+        existingLocal?.displayName ||
+        'You (Local)';
+      byUserId.set(localUid, {
+        userId: localUid,
+        displayName: localName,
+        rp: localProfile.rp,
+        tierId: localTier.id,
+        tierName: localTier.name,
+        wins: localProfile.wins,
+        matchesPlayed: localProfile.matchesPlayed,
+        totalKills: localProfile.totalKills,
+        totalDeaths: localProfile.totalDeaths,
+        bestMatchKills: localProfile.bestMatchKills,
+        updatedAt: Date.now(),
+        isLocal: true,
+      });
+    }
+  } else {
+    existingLocal.isLocal = true;
+  }
+
+  return Array.from(byUserId.values())
+    .sort((a, b) => {
+      if (b.rp !== a.rp) return b.rp - a.rp;
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      return b.totalKills - a.totalKills;
+    })
+    .slice(0, safeLimit);
 }
 
 // Global Public Developer Notes Sync (Visible to everyone who plays the game)
@@ -1140,7 +1632,7 @@ function buildNativeMetroCitySlotPayload(slot: MetroCitySaveSlot, uid: string) {
   const s = normalizeMetroCitySave(slot.state);
   const ownedCarIds = (Array.isArray(s.ownedCarIds) ? s.ownedCarIds : ['honda_civic'])
     .map((id) => String(id).slice(0, 64))
-    .slice(0, 64);
+    .slice(0, 256);
   if (ownedCarIds.length === 0) ownedCarIds.push('honda_civic');
 
   const completedMissionIds = (Array.isArray(s.completedMissionIds) ? s.completedMissionIds : [])
@@ -1152,28 +1644,28 @@ function buildNativeMetroCitySlotPayload(slot: MetroCitySaveSlot, uid: string) {
     .slice(0, 64);
 
   const customPaintByCar: Record<string, string> = {};
-  for (const [k, v] of Object.entries(s.customPaintByCar || {}).slice(0, 64)) {
+  for (const [k, v] of Object.entries(s.customPaintByCar || {}).slice(0, 256)) {
     if (typeof k === 'string' && typeof v === 'string') {
       customPaintByCar[k.slice(0, 64)] = v.slice(0, 32);
     }
   }
 
   const unlockedTrimsByCar: Record<string, string[]> = {};
-  for (const [k, v] of Object.entries(s.unlockedTrimsByCar || {}).slice(0, 64)) {
+  for (const [k, v] of Object.entries(s.unlockedTrimsByCar || {}).slice(0, 256)) {
     if (typeof k === 'string' && Array.isArray(v)) {
       unlockedTrimsByCar[k.slice(0, 64)] = v.map((t) => String(t).slice(0, 64)).slice(0, 16);
     }
   }
 
   const activeTrimByCar: Record<string, string> = {};
-  for (const [k, v] of Object.entries(s.activeTrimByCar || {}).slice(0, 64)) {
+  for (const [k, v] of Object.entries(s.activeTrimByCar || {}).slice(0, 256)) {
     if (typeof k === 'string' && typeof v === 'string') {
       activeTrimByCar[k.slice(0, 64)] = v.slice(0, 64);
     }
   }
 
   const carModsByCar: Record<string, CarModConfig> = {};
-  for (const [k, v] of Object.entries(s.carModsByCar || {}).slice(0, 64)) {
+  for (const [k, v] of Object.entries(s.carModsByCar || {}).slice(0, 256)) {
     if (typeof k === 'string' && k && v && typeof v === 'object') {
       carModsByCar[k.slice(0, 64)] = normalizeCarModConfig(v);
     }
@@ -1487,7 +1979,15 @@ export async function deleteMetroCitySlotFromCloud(slotId: string): Promise<bool
   }
 }
 
-// Run test connection silently on module load
+// Run test connection silently after initial page boot settles
 if (typeof window !== 'undefined') {
-  testConnection();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    window.addEventListener('online', () => {
+      void testConnection();
+    }, { once: true });
+  } else {
+    window.setTimeout(() => {
+      void testConnection();
+    }, 300);
+  }
 }

@@ -20,7 +20,9 @@
         "customTeamName": { "type": "string", "maxLength": 80 },
         "seasonStateJson": { "type": "string" },
         "activeCareerSlotId": { "type": "string", "maxLength": 64 },
+        "careerSlotsJson": { "type": "string" },
         "activeMetroCitySlotId": { "type": "string", "maxLength": 64 },
+        "arenaRank": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -105,6 +107,83 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["circuitId", "userId", "position", "createdAt"]
+    },
+    "Room": {
+      "title": "Multiplayer Room State",
+      "description": "Shared lobby and live match state for F1 Grand Prix, Metro City, and Combat Arena multiplayer rooms.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 16, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["f1", "metro_city", "heist_arena"] },
+        "metroStyle": { "type": "string", "enum": ["regular", "cops_and_robbers"] },
+        "serverName": { "type": "string", "maxLength": 80 },
+        "isPublic": { "type": "boolean" },
+        "maxPlayers": { "type": "number" },
+        "aiPoliceEnabled": { "type": "boolean" },
+        "hostId": { "type": "string", "maxLength": 128 },
+        "circuitId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["lobby", "countdown", "racing", "finished"] },
+        "players": { "type": "array" },
+        "heistArena": { "type": "object" },
+        "chat": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      }
+    },
+    "RoomTelemetry": {
+      "title": "Multiplayer Peer Telemetry",
+      "description": "Per-player live position, heading, speed, or arena combat state inside a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "playerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["playerId"]
+    },
+    "RoomEvent": {
+      "title": "Multiplayer Room Event",
+      "description": "Real-time gameplay events (robbery alerts, crew payouts, arrests, arena shots/hits/eliminations) inside a room.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "maxLength": 64 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "targetPlayerId": { "type": "string", "maxLength": 128 },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["eventId", "type", "createdAt"]
+    },
+    "ArenaLeaderboardEntry": {
+      "title": "Combat Arena RP Leaderboard Entry",
+      "description": "Public competitive Combat Arena RP ranking entry indexed by descending RP.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "rp": { "type": "number" },
+        "tierId": { "type": "string", "maxLength": 40 },
+        "tierName": { "type": "string", "maxLength": 40 },
+        "wins": { "type": "number" },
+        "matchesPlayed": { "type": "number" },
+        "totalKills": { "type": "number" },
+        "totalDeaths": { "type": "number" },
+        "bestMatchKills": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "rp",
+        "tierId",
+        "tierName",
+        "wins",
+        "matchesPlayed",
+        "totalKills",
+        "totalDeaths",
+        "bestMatchKills",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -120,9 +199,25 @@
       "schema": { "$ref": "#/entities/LeaderboardRecord" },
       "description": "Global verified circuit hot-lap leaderboard entries."
     },
+    "/arenaLeaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/ArenaLeaderboardEntry" },
+      "description": "Global Combat Arena RP leaderboard ordered by highest RP."
+    },
     "/raceResults/{resultId}": {
       "schema": { "$ref": "#/entities/RaceResult" },
       "description": "Archived Grand Prix finishes and race classification records."
+    },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Live multiplayer rooms for F1 Grand Prix, Metro City Online, and Combat Arena Online."
+    },
+    "/rooms/{roomCode}/telemetry/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomTelemetry" },
+      "description": "Live per-player telemetry snapshots inside a multiplayer room."
+    },
+    "/rooms/{roomCode}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/RoomEvent" },
+      "description": "Transient real-time multiplayer event feed for arrests, payouts, invites, shots, and eliminations."
     }
   }
 }

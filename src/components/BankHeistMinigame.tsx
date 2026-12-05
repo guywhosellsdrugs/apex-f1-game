@@ -9,8 +9,10 @@ import {
   EmptyGameSlot,
   FloorActivitySpec,
   FloorNpcSpec,
+  getAutoArenaNpcCount,
   HeistFloorData,
   HeistFloorId,
+  pickRandomArenaMap,
   selectHeistBotSpawns,
   VaultSpec,
   WallRect,
@@ -28,9 +30,16 @@ import {
 import {
   ArenaMatchRankUpdate,
   getNpcSkillForRp,
+  getRankInfoForRp,
   loadArenaRankProfile,
   recordArenaMatchResult,
 } from '../game/arenaRanks';
+import {
+  auth,
+  ensureFirebaseUserForMultiplayer,
+  saveArenaLeaderboardToCloud,
+  saveArenaRankToCloud,
+} from '../services/firebase';
 import {
   HeistMatchEndedEvent,
   HeistStandingEntry,
@@ -74,6 +83,7 @@ interface BankHeistMinigameProps {
   multiplayerArenaRoom?: RoomPublicState | null;
   arenaNpcConfig?: ArenaNpcConfig | null;
   onLeaveArenaRoom?: () => void;
+  onRerollNpcArena?: (nextTarget: BankMinigameTargetInfo, nextConfig: ArenaNpcConfig) => void;
   onBuyHouseItem?: (itemId: string, slotId?: string) => void;
   onOpenHomeGarageMod?: () => void;
   playerCarColor?: string;
@@ -286,6 +296,25 @@ function hasLineOfSight(
   return true;
 }
 
+const staticWaypointAdjCache = new WeakMap<HeistFloorData, number[][]>();
+
+function getStaticWaypointAdjacency(floorData: HeistFloorData): number[][] {
+  const cached = staticWaypointAdjCache.get(floorData);
+  if (cached) return cached;
+  const wps = floorData.waypoints;
+  const adj: number[][] = Array.from({ length: wps.length }, () => []);
+  for (let u = 0; u < wps.length; u++) {
+    for (let v = u + 1; v < wps.length; v++) {
+      if (hasLineOfSight(wps[u].x, wps[u].y, wps[v].x, wps[v].y, floorData.obstacles, [])) {
+        adj[u].push(v);
+        adj[v].push(u);
+      }
+    }
+  }
+  staticWaypointAdjCache.set(floorData, adj);
+  return adj;
+}
+
 function findNextWaypointToward(
   sx: number,
   sy: number,
@@ -333,6 +362,7 @@ function findNextWaypointToward(
     endVisible.add(endBest);
   }
 
+  const staticAdj = lockedVaultDoors.length === 0 ? getStaticWaypointAdjacency(floorData) : null;
   const prev = new Int32Array(wps.length).fill(-1);
   const visited = new Uint8Array(wps.length);
   const queue: number[] = [];
@@ -347,12 +377,24 @@ function findNextWaypointToward(
       found = u;
       break;
     }
-    for (let v = 0; v < wps.length; v++) {
-      if (visited[v]) continue;
-      if (hasLineOfSight(wps[u].x, wps[u].y, wps[v].x, wps[v].y, floorData.obstacles, lockedVaultDoors)) {
-        visited[v] = 1;
-        prev[v] = u;
-        queue.push(v);
+    if (staticAdj) {
+      const neighbors = staticAdj[u];
+      for (let ni = 0; ni < neighbors.length; ni++) {
+        const v = neighbors[ni];
+        if (!visited[v]) {
+          visited[v] = 1;
+          prev[v] = u;
+          queue.push(v);
+        }
+      }
+    } else {
+      for (let v = 0; v < wps.length; v++) {
+        if (visited[v]) continue;
+        if (hasLineOfSight(wps[u].x, wps[u].y, wps[v].x, wps[v].y, floorData.obstacles, lockedVaultDoors)) {
+          visited[v] = 1;
+          prev[v] = u;
+          queue.push(v);
+        }
       }
     }
   }
@@ -389,6 +431,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   multiplayerArenaRoom = null,
   arenaNpcConfig = null,
   onLeaveArenaRoom,
+  onRerollNpcArena,
   onBuyHouseItem,
   onOpenHomeGarageMod,
   playerCarColor = '#ef4444',
@@ -401,8 +444,8 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
   onAbort,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const callbacksRef = useRef({ onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod, onLeaveArenaRoom });
-  callbacksRef.current = { onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod, onLeaveArenaRoom };
+  const callbacksRef = useRef({ onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod, onLeaveArenaRoom, onRerollNpcArena });
+  callbacksRef.current = { onSuccess, onCaptured, onAbort, onAwardExploreCash, onCompleteWorkShift, onOpenHomeGarageMod, onLeaveArenaRoom, onRerollNpcArena };
   const garageVisualStateRef = useRef({ playerCarColor, isPlayerCarParked, activeGarageCustomer });
   garageVisualStateRef.current = { playerCarColor, isPlayerCarParked, activeGarageCustomer };
   const garageHintTimerRef = useRef<number>(0);
@@ -593,6 +636,23 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       difficulty: arenaNpcConfigRef.current?.difficulty,
     });
     setArenaRankUpdate(update);
+
+    const callsign = (
+      arenaNpcConfigRef.current?.playerName ||
+      arenaRoomRef.current?.players.find((p) => p.id === localArenaId)?.name ||
+      myEntry?.name ||
+      ''
+    ).trim();
+    const syncToLeaderboard = async () => {
+      if (!auth.currentUser) {
+        await ensureFirebaseUserForMultiplayer();
+      }
+      await Promise.all([
+        saveArenaRankToCloud(update.profile, false),
+        saveArenaLeaderboardToCloud(update.profile, callsign || undefined, false),
+      ]);
+    };
+    syncToLeaderboard().catch(() => {});
   }, [arenaMatchResult, isArenaMode, isOnlineArena, target.id, localArenaId, multiplayerArenaRoom?.code]);
 
   const hasHomeGarage = Boolean(
@@ -666,14 +726,6 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         : cfgDifficulty === 'pro'
         ? 0.50
         : 0.72;
-    const npcAimSpread =
-      cfgDifficulty === 'auto'
-        ? autoRankSkill.aimSpread
-        : cfgDifficulty === 'legend'
-        ? 0.06
-        : cfgDifficulty === 'pro'
-        ? 0.14
-        : 0.24;
     const npcBulletDamage =
       cfgDifficulty === 'auto'
         ? autoRankSkill.damage
@@ -789,6 +841,12 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
         patrolPhase: number;
         wanderAngle: number;
         wanderTimer: number;
+        aiThinkTimer: number;
+        cachedGoalX: number;
+        cachedGoalY: number;
+        cachedHasTarget: boolean;
+        stuckTimer: number;
+        turnCooldown: number;
       }
     >();
     const NPC_ROBBER_NAMES = [
@@ -801,10 +859,18 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
     ];
 
     if (isOnlineArena) {
+      multiplayerService.connect();
       setArenaMatchResult(null);
       setArenaRankUpdate(null);
       setArenaFeed([]);
       setSpectateTargetName(null);
+      multiplayerService.sendHeistPlayerState({
+        floor: player.floor,
+        x: player.x,
+        y: player.y,
+        aimAngle: player.aimAngle,
+        walkCycle: player.walkCycle,
+      });
       for (const rp of initialArenaPlayers) {
         if (rp.id === localArenaId) continue;
         const pSpawn = computeHeistArenaSpawnPoint(
@@ -852,7 +918,7 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
           y: nSpawn.y,
           targetX: nSpawn.x,
           targetY: nSpawn.y,
-          aimAngle: -Math.PI / 2,
+          aimAngle: [0, Math.PI / 2, Math.PI, -Math.PI / 2][i % 4] ?? -Math.PI / 2,
           walkCycle: i * 0.7,
           hp: 100,
           maxHp: 100,
@@ -865,12 +931,19 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
           timeSinceHit: 99,
           spawnShieldTimer: 1.5,
         });
+        const initWanderAngle = (i * 2.1) % (Math.PI * 2);
         arenaNpcBrains.set(npcId, {
           fireCooldown: 0.7 + (i % 5) * 0.16,
           stairCooldown: 0.6,
           patrolPhase: i * 1.3,
-          wanderAngle: (i * 2.1) % (Math.PI * 2),
+          wanderAngle: initWanderAngle,
           wanderTimer: 0.5,
+          aiThinkTimer: (i % 6) * 0.05,
+          cachedGoalX: nSpawn.x + Math.cos(initWanderAngle) * 110,
+          cachedGoalY: nSpawn.y + Math.sin(initWanderAngle) * 110,
+          cachedHasTarget: false,
+          stuckTimer: 0,
+          turnCooldown: 0,
         });
       }
     }
@@ -1535,6 +1608,48 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
           arenaMatchEndedLocal = true;
           setArenaMatchResult(ev);
           playRetroTone(523, 1318, 0.35, 'triangle', 0.1);
+        }),
+        multiplayerService.subscribeRoom((updated) => {
+          if (!updated || updated.mode !== 'heist_arena') return;
+          arenaRoomRef.current = updated;
+          const activeIds = new Set(updated.players.map((p) => p.id));
+          for (const pid of Array.from(arenaPeers.keys())) {
+            if (!activeIds.has(pid)) {
+              arenaPeers.delete(pid);
+            }
+          }
+          for (const rp of updated.players) {
+            if (rp.id === localArenaId) continue;
+            if (!arenaPeers.has(rp.id)) {
+              const pSpawn = computeHeistArenaSpawnPoint(
+                floorplanRef.current,
+                rp.arenaSpawnSlot ?? 1,
+                updated.players.length
+              );
+              arenaPeers.set(rp.id, {
+                playerId: rp.id,
+                name: rp.name,
+                color: rp.arenaColor || rp.teamColor || '#facc15',
+                floor: rp.arenaFloor ?? pSpawn.floor,
+                x: rp.arenaX ?? pSpawn.x,
+                y: rp.arenaY ?? pSpawn.y,
+                targetX: rp.arenaX ?? pSpawn.x,
+                targetY: rp.arenaY ?? pSpawn.y,
+                aimAngle: rp.arenaAimAngle ?? -Math.PI / 2,
+                walkCycle: rp.arenaWalkCycle ?? 0,
+                hp: rp.arenaHp ?? 100,
+                maxHp: rp.arenaMaxHp ?? 100,
+                alive: rp.arenaAlive !== false,
+                kills: rp.arenaKills ?? 0,
+                deaths: rp.arenaDeaths ?? 0,
+                lootCash: rp.arenaLootCash ?? 0,
+                hurtFlash: 0,
+                respawnTimer: 0,
+                timeSinceHit: 99,
+                spawnShieldTimer: 1.5,
+              });
+            }
+          }
         })
       );
     }
@@ -2612,9 +2727,8 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
       }
 
       if (phase === 'playing' && !isExploreMode && !arenaMatchEndedLocal) {
-          // Autonomous AI Rival NPCs (Free-For-All vs NPCs · No Time Limit · Last Survivor Wins)
+          // Autonomous AI Rival NPCs (Free-For-All vs NPCs · Smooth Staggered Pathing · Shoot Whichever Direction Facing)
           if (isNpcArena && !arenaMatchEndedLocal) {
-
             for (const npc of arenaPeers.values()) {
               if (!npc.alive) continue;
               const brain = arenaNpcBrains.get(npc.playerId);
@@ -2622,75 +2736,26 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
 
               brain.fireCooldown = Math.max(0, brain.fireCooldown - dt);
               brain.stairCooldown = Math.max(0, brain.stairCooldown - dt);
+              brain.turnCooldown = Math.max(0, brain.turnCooldown - dt);
               brain.patrolPhase += dt * 1.4;
               brain.wanderTimer -= dt;
+              brain.aiThinkTimer -= dt;
               if (brain.wanderTimer <= 0) {
-                brain.wanderTimer = 1.2 + Math.random() * 1.2;
+                brain.wanderTimer = 1.4 + Math.random() * 1.4;
                 brain.wanderAngle = Math.random() * Math.PI * 2;
               }
 
               const npcFloorData = getFloorData(npc.floor);
-              const lockedDoorsNpc = vaultStates
-                .filter((v) => v.floor === npc.floor && !v.unlocked)
-                .map((v) => v.doorRect);
+              const goalDistRemaining = Math.hypot(brain.cachedGoalX - npc.x, brain.cachedGoalY - npc.y);
 
-              // Find nearest rival robber (player or other NPC) on same floor
-              let combatTarget: { x: number; y: number; dist: number; isBot: boolean } | null = null;
-              if (player.alive && player.floor === npc.floor) {
-                const dp = Math.hypot(player.x - npc.x, player.y - npc.y);
-                if (hasLineOfSight(npc.x, npc.y, player.x, player.y, npcFloorData.obstacles, lockedDoorsNpc)) {
-                  combatTarget = { x: player.x, y: player.y, dist: dp, isBot: false };
-                }
-              }
-              for (const other of arenaPeers.values()) {
-                if (!other.alive || other.playerId === npc.playerId || other.floor !== npc.floor) continue;
-                const dOther = Math.hypot(other.x - npc.x, other.y - npc.y);
-                if (
-                  (!combatTarget || dOther < combatTarget.dist) &&
-                  hasLineOfSight(npc.x, npc.y, other.x, other.y, npcFloorData.obstacles, lockedDoorsNpc)
-                ) {
-                  combatTarget = { x: other.x, y: other.y, dist: dOther, isBot: false };
-                }
-              }
-              // Otherwise shoot alive Security Bots on this floor to unlock vaults
-              if (!combatTarget) {
-                let bestBotD = Infinity;
-                for (const sb of bots) {
-                  if (!sb.alive || sb.floor !== npc.floor) continue;
-                  const db = Math.hypot(sb.x - npc.x, sb.y - npc.y);
-                  if (
-                    db < bestBotD &&
-                    hasLineOfSight(npc.x, npc.y, sb.x, sb.y, npcFloorData.obstacles, lockedDoorsNpc)
-                  ) {
-                    bestBotD = db;
-                    combatTarget = { x: sb.x, y: sb.y, dist: db, isBot: true };
-                  }
-                }
-              }
+              // Re-evaluate target / waypoint path only every ~0.25-0.38s (or when reaching waypoint) to keep FPS locked at 60+
+              if (brain.aiThinkTimer <= 0 || goalDistRemaining < 16) {
+                brain.aiThinkTimer = 0.25 + Math.random() * 0.13;
 
-              let goalX = npc.x + Math.cos(brain.wanderAngle) * 110;
-              let goalY = npc.y + Math.sin(brain.wanderAngle) * 110;
-
-              if (combatTarget) {
-                const dxT = combatTarget.x - npc.x;
-                const dyT = combatTarget.y - npc.y;
-                npc.aimAngle = Math.atan2(dyT, dxT);
-                if (combatTarget.dist > 175) {
-                  goalX = combatTarget.x;
-                  goalY = combatTarget.y;
-                } else if (combatTarget.dist < 95) {
-                  goalX = npc.x - dxT * 0.6;
-                  goalY = npc.y - dyT * 0.6;
-                } else {
-                  const strafeSign = Math.sin(brain.patrolPhase) >= 0 ? 1 : -1;
-                  goalX = npc.x - dyT * 0.45 * strafeSign;
-                  goalY = npc.y + dxT * 0.45 * strafeSign;
-                }
-              } else {
-                // Hunt nearest alive rival (NPC or Player) on current floor; if none, seek Arena robot or floor stairs
-                const sameFloorRivals: Array<{ x: number; y: number; dist: number }> = [];
+                // Gather same-floor alive rivals sorted nearest-first so we do minimal LOS raycasts
+                const candidates: Array<{ x: number; y: number; dist: number }> = [];
                 if (player.alive && player.floor === npc.floor) {
-                  sameFloorRivals.push({
+                  candidates.push({
                     x: player.x,
                     y: player.y,
                     dist: Math.hypot(player.x - npc.x, player.y - npc.y),
@@ -2698,44 +2763,68 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                 }
                 for (const other of arenaPeers.values()) {
                   if (!other.alive || other.playerId === npc.playerId || other.floor !== npc.floor) continue;
-                  sameFloorRivals.push({
+                  candidates.push({
                     x: other.x,
                     y: other.y,
                     dist: Math.hypot(other.x - npc.x, other.y - npc.y),
                   });
                 }
-                sameFloorRivals.sort((a, b) => a.dist - b.dist);
+                candidates.sort((a, b) => a.dist - b.dist);
 
-                if (sameFloorRivals.length > 0) {
-                  const chosen = sameFloorRivals[0];
-                  const hop = findNextWaypointToward(npc.x, npc.y, chosen.x, chosen.y, npcFloorData, lockedDoorsNpc);
-                  goalX = hop.x;
-                  goalY = hop.y;
+                let visibleRival: { x: number; y: number; dist: number } | null = null;
+                for (let ci = 0; ci < candidates.length; ci++) {
+                  const cand = candidates[ci];
+                  if (hasLineOfSight(npc.x, npc.y, cand.x, cand.y, npcFloorData.obstacles, [])) {
+                    visibleRival = cand;
+                    break;
+                  }
+                }
+
+                if (visibleRival) {
+                  brain.cachedHasTarget = true;
+                  if (visibleRival.dist > 85) {
+                    brain.cachedGoalX = visibleRival.x;
+                    brain.cachedGoalY = visibleRival.y;
+                  } else {
+                    // Keep walking along a cardinal direction so NPC doesn't stall on top of target
+                    brain.cachedGoalX = npc.x + Math.cos(brain.wanderAngle) * 95;
+                    brain.cachedGoalY = npc.y + Math.sin(brain.wanderAngle) * 95;
+                  }
                 } else {
-                  const sameFloorBot = bots.find((b) => b.alive && b.floor === npc.floor);
-                  if (sameFloorBot) {
-                    const hop = findNextWaypointToward(npc.x, npc.y, sameFloorBot.x, sameFloorBot.y, npcFloorData, lockedDoorsNpc);
-                    goalX = hop.x;
-                    goalY = hop.y;
+                  brain.cachedHasTarget = false;
+                  if (candidates.length > 0) {
+                    const nearest = candidates[0];
+                    const hop = findNextWaypointToward(npc.x, npc.y, nearest.x, nearest.y, npcFloorData, []);
+                    brain.cachedGoalX = hop.x;
+                    brain.cachedGoalY = hop.y;
                   } else if (npcFloorData.stairs.length > 0 && brain.stairCooldown <= 0) {
                     const st = npcFloorData.stairs[0];
-                    const hop = findNextWaypointToward(npc.x, npc.y, st.x + st.w * 0.5, st.y + st.h * 0.5, npcFloorData, lockedDoorsNpc);
-                    goalX = hop.x;
-                    goalY = hop.y;
+                    const hop = findNextWaypointToward(
+                      npc.x,
+                      npc.y,
+                      st.x + st.w * 0.5,
+                      st.y + st.h * 0.5,
+                      npcFloorData,
+                      []
+                    );
+                    brain.cachedGoalX = hop.x;
+                    brain.cachedGoalY = hop.y;
+                  } else {
+                    brain.cachedGoalX = npc.x + Math.cos(brain.wanderAngle) * 140;
+                    brain.cachedGoalY = npc.y + Math.sin(brain.wanderAngle) * 140;
                   }
                 }
               }
 
-              const ndx = goalX - npc.x;
-              const ndy = goalY - npc.y;
+              const ndx = brain.cachedGoalX - npc.x;
+              const ndy = brain.cachedGoalY - npc.y;
               const nDist = Math.hypot(ndx, ndy);
+              const prevX = npc.x;
+              const prevY = npc.y;
               if (nDist > 4) {
                 npc.x += (ndx / nDist) * npcSpeed * dt;
                 npc.y += (ndy / nDist) * npcSpeed * dt;
                 npc.walkCycle += dt;
-                if (!combatTarget) {
-                  npc.aimAngle = Math.atan2(ndy, ndx);
-                }
               }
 
               npc.x = Math.max(24 + PLAYER_RADIUS, Math.min(worldW - 24 - PLAYER_RADIUS, npc.x));
@@ -2746,37 +2835,116 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                 npc.y = res.y;
               }
 
+              const actualDx = npc.x - prevX;
+              const actualDy = npc.y - prevY;
+              const actualMoved = Math.hypot(actualDx, actualDy);
+
+              // Anti-stuck check: if blocked on an obstacle corner, steer cleanly around it
+              if (nDist > 8 && actualMoved < npcSpeed * dt * 0.22) {
+                brain.stuckTimer += dt;
+                if (brain.stuckTimer > 0.2) {
+                  brain.wanderAngle += (Math.random() > 0.5 ? 1 : -1) * (Math.PI * 0.55 + Math.random() * 0.45);
+                  brain.cachedGoalX = Math.max(
+                    36,
+                    Math.min(worldW - 36, npc.x + Math.cos(brain.wanderAngle) * 130)
+                  );
+                  brain.cachedGoalY = Math.max(
+                    36,
+                    Math.min(worldH - 36, npc.y + Math.sin(brain.wanderAngle) * 130)
+                  );
+                  brain.stuckTimer = 0;
+                  brain.aiThinkTimer = 0.22;
+                }
+              } else {
+                brain.stuckTimer = Math.max(0, brain.stuckTimer - dt * 2);
+              }
+
+              // Face strictly in 4 straight cardinal directions (0, PI/2, PI, -PI/2) just like keyboard players — zero slanted angles
+              if (actualMoved > 0.25 && brain.turnCooldown <= 0) {
+                let desiredCardinal = npc.aimAngle;
+                if (Math.abs(actualDx) > Math.abs(actualDy) * 1.15) {
+                  desiredCardinal = actualDx >= 0 ? 0 : Math.PI;
+                } else if (Math.abs(actualDy) > Math.abs(actualDx) * 1.15) {
+                  desiredCardinal = actualDy >= 0 ? Math.PI / 2 : -Math.PI / 2;
+                } else {
+                  const curDot = Math.cos(npc.aimAngle) * actualDx + Math.sin(npc.aimAngle) * actualDy;
+                  if (curDot <= 0) {
+                    desiredCardinal =
+                      Math.abs(actualDx) >= Math.abs(actualDy)
+                        ? actualDx >= 0
+                          ? 0
+                          : Math.PI
+                        : actualDy >= 0
+                        ? Math.PI / 2
+                        : -Math.PI / 2;
+                  }
+                }
+                if (desiredCardinal !== npc.aimAngle) {
+                  npc.aimAngle = desiredCardinal;
+                  brain.turnCooldown = 0.16;
+                }
+              }
+
               // Staircase transitions for NPC
-              if (brain.stairCooldown <= 0 && !combatTarget) {
+              if (brain.stairCooldown <= 0 && !brain.cachedHasTarget) {
                 for (const st of npcFloorData.stairs) {
                   if (npc.x >= st.x && npc.x <= st.x + st.w && npc.y >= st.y && npc.y <= st.y + st.h) {
                     npc.floor = st.targetFloor;
                     npc.x = st.exitX;
                     npc.y = st.exitY;
                     brain.stairCooldown = 3.2;
+                    brain.aiThinkTimer = 0;
                     break;
                   }
                 }
               }
 
-              // Fire EMP bolt if target in line of sight
-              if (combatTarget && combatTarget.dist < 430 && brain.fireCooldown <= 0) {
-                brain.fireCooldown = npcShootDelay * (0.85 + Math.random() * 0.35);
-                const shotAng = Math.atan2(combatTarget.y - npc.y, combatTarget.x - npc.x) + (Math.random() - 0.5) * npcAimSpread;
-                const boltSpeed = 480;
-                bolts.push({
-                  floor: npc.floor,
-                  x: npc.x + Math.cos(shotAng) * 18,
-                  y: npc.y + Math.sin(shotAng) * 18,
-                  vx: Math.cos(shotAng) * boltSpeed,
-                  vy: Math.sin(shotAng) * boltSpeed,
-                  fromPlayer: false,
-                  ownerPeerId: npc.playerId,
-                  color: npc.color,
-                  life: 1.5,
-                });
-                if (npc.floor === player.floor) {
-                  playRetroTone(560, 210, 0.06, 'square', 0.025);
+              // Shoot strictly straight (horizontal or vertical, zero slant) in whichever direction the NPC is facing
+              if (brain.fireCooldown <= 0) {
+                const dirIdx = Math.round(((npc.aimAngle % (Math.PI * 2)) + Math.PI * 2) / (Math.PI / 2)) % 4;
+                const faceX = dirIdx === 0 ? 1 : dirIdx === 2 ? -1 : 0;
+                const faceY = dirIdx === 1 ? 1 : dirIdx === 3 ? -1 : 0;
+
+                let targetInStraightLane = false;
+                if (player.alive && player.floor === npc.floor) {
+                  const dxP = player.x - npc.x;
+                  const dyP = player.y - npc.y;
+                  const fwdP = dxP * faceX + dyP * faceY;
+                  const perpP = Math.abs(dxP * -faceY + dyP * faceX);
+                  if (fwdP > 14 && fwdP < 440 && perpP < 22 && hasLineOfSight(npc.x, npc.y, player.x, player.y, npcFloorData.obstacles, [])) {
+                    targetInStraightLane = true;
+                  }
+                }
+                if (!targetInStraightLane) {
+                  for (const other of arenaPeers.values()) {
+                    if (!other.alive || other.playerId === npc.playerId || other.floor !== npc.floor) continue;
+                    const dxO = other.x - npc.x;
+                    const dyO = other.y - npc.y;
+                    const fwdO = dxO * faceX + dyO * faceY;
+                    const perpO = Math.abs(dxO * -faceY + dyO * faceX);
+                    if (fwdO > 14 && fwdO < 440 && perpO < 22 && hasLineOfSight(npc.x, npc.y, other.x, other.y, npcFloorData.obstacles, [])) {
+                      targetInStraightLane = true;
+                      break;
+                    }
+                  }
+                }
+                if (targetInStraightLane) {
+                  brain.fireCooldown = npcShootDelay * (0.85 + Math.random() * 0.35);
+                  const boltSpeed = 480;
+                  bolts.push({
+                    floor: npc.floor,
+                    x: npc.x + faceX * 18,
+                    y: npc.y + faceY * 18,
+                    vx: faceX * boltSpeed,
+                    vy: faceY * boltSpeed,
+                    fromPlayer: false,
+                    ownerPeerId: npc.playerId,
+                    color: npc.color,
+                    life: 1.5,
+                  });
+                  if (npc.floor === player.floor) {
+                    playRetroTone(560, 210, 0.06, 'square', 0.025);
+                  }
                 }
               }
             }
@@ -4469,13 +4637,34 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        const nextMap = pickRandomArenaMap(target.id);
+                        const rankInfo = getRankInfoForRp(loadArenaRankProfile().rp);
+                        const nextNpcCount = getAutoArenaNpcCount(nextMap, rankInfo.tierIndex);
                         setArenaMatchResult(null);
                         setArenaRankUpdate(null);
+                        if (callbacksRef.current.onRerollNpcArena && arenaNpcConfigRef.current) {
+                          callbacksRef.current.onRerollNpcArena(
+                            {
+                              id: nextMap.id,
+                              name: nextMap.name,
+                              category: 'ARENA',
+                              buildingStories: nextMap.floorsCount,
+                              payoutCash: 0,
+                              streetLocation: nextMap.sizeLabel,
+                              icon: nextMap.icon,
+                              mode: 'arena_npc',
+                            },
+                            {
+                              ...arenaNpcConfigRef.current,
+                              npcCount: nextNpcCount,
+                            }
+                          );
+                        }
                         setNpcRoundSeed((s) => s + 1);
                       }}
                       className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black uppercase cursor-pointer whitespace-nowrap"
                     >
-                      Play Again
+                      Play Again (Random Map)
                     </button>
                   ) : multiplayerService.isHost() ? (
                     <button
@@ -4483,10 +4672,17 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                       onClick={() => {
                         const arena = arenaRoomRef.current?.heistArena;
                         if (!arena) return;
+                        const isPureArena =
+                          arena.targetCategory === 'ARENA' || arena.targetId.startsWith('arena_');
+                        const nextMap = isPureArena ? pickRandomArenaMap(arena.targetId) : null;
+                        const nextTargetId = nextMap ? nextMap.id : arena.targetId;
+                        const nextTargetName = nextMap ? nextMap.name : arena.targetName;
+                        const nextStreetLocation = nextMap ? nextMap.sizeLabel : arena.streetLocation;
+                        const nextIcon = nextMap ? nextMap.icon : arena.icon;
                         const seed = buildHeistArenaSeedPayload(
                           {
-                            id: arena.targetId,
-                            name: arena.targetName,
+                            id: nextTargetId,
+                            name: nextTargetName,
                             category: arena.targetCategory,
                             payoutCash: arena.payoutCash,
                           },
@@ -4496,12 +4692,20 @@ export const BankHeistMinigame: React.FC<BankHeistMinigameProps> = ({
                         setArenaRankUpdate(null);
                         multiplayerService.rematchHeist({
                           immediateStart: true,
+                          ...(nextMap
+                            ? {
+                                targetId: nextTargetId,
+                                targetName: nextTargetName,
+                                streetLocation: nextStreetLocation,
+                                icon: nextIcon,
+                              }
+                            : {}),
                           ...seed,
                         });
                       }}
                       className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black uppercase cursor-pointer whitespace-nowrap"
                     >
-                      Play Next Round
+                      Play Next Round (Random Map)
                     </button>
                   ) : (
                     <span className="text-xs text-zinc-400 font-bold">

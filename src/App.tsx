@@ -49,9 +49,14 @@ import {
   loadCareerFromCloud,
   saveMetroCitySlotsToCloud,
   syncAndMergeMetroCitySlotsWithCloud,
+  saveArenaRankToCloud,
+  saveArenaLeaderboardToCloud,
+  syncAndMergeArenaRankWithCloud,
+  saveRaceResultToCloud,
   isFirestoreWriteQuotaPaused,
   getFirestoreQuotaConsoleUrl,
 } from './services/firebase';
+import { loadArenaRankProfile } from './game/arenaRanks';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Trophy, ArrowRight, DollarSign, Award, CheckCircle2, Shield, Flame, Gauge, Zap, Cloud, Timer, Palette, Sun, Moon, FolderKanban } from 'lucide-react';
 import { flushSportsSeasonsStorage } from './game/sportsSeasons';
@@ -357,7 +362,10 @@ export default function App() {
       if (user) {
         try {
           lastMcCloudPullTsRef.current = Date.now();
-          await syncAndMergeMetroCitySlotsWithCloud(true);
+          await Promise.all([
+            syncAndMergeMetroCitySlotsWithCloud(true),
+            syncAndMergeArenaRankWithCloud(),
+          ]);
         } catch {}
         try {
           const cloudData = await loadCareerFromCloud();
@@ -530,6 +538,20 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onArenaRankUpdated = () => {
+      if (auth.currentUser && !isFirestoreWriteQuotaPaused()) {
+        const prof = loadArenaRankProfile();
+        saveArenaRankToCloud(prof, true).catch(() => {});
+        if (prof.rp > 0 || prof.matchesPlayed > 0) {
+          saveArenaLeaderboardToCloud(prof, undefined, true).catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('arena-rank-updated', onArenaRankUpdated);
+    return () => window.removeEventListener('arena-rank-updated', onArenaRankUpdated);
+  }, []);
+
   // Pre-career Google Sign-In action for new devices
   const handleGoogleSignInBeforeCareer = async () => {
     setIsSigningIn(true);
@@ -541,6 +563,10 @@ export default function App() {
         setIsSigningIn(false);
         return;
       }
+      Promise.all([
+        syncAndMergeMetroCitySlotsWithCloud(true),
+        syncAndMergeArenaRankWithCloud(),
+      ]).catch(() => {});
       const cloudData = await loadCareerFromCloud();
       if (cloudData) {
         if (cloudData.careerSlotsJson) {
@@ -677,7 +703,12 @@ export default function App() {
         if (updated.heistArena?.matchState === 'playing' || updated.heistArena?.matchState === 'finished') {
           setActiveHeistArenaRoom(updated);
         } else if (updated.heistArena?.matchState === 'lobby') {
-          setActiveHeistArenaRoom((prev) => (prev ? null : prev));
+          setActiveHeistArenaRoom((prev) => {
+            if (prev) {
+              setShowHeistArenaModal(true);
+            }
+            return prev ? null : prev;
+          });
         }
       } else if (!updated) {
         setActiveHeistArenaRoom(null);
@@ -2794,6 +2825,18 @@ export default function App() {
       },
     };
 
+    if (auth.currentUser && !isFirestoreWriteQuotaPaused()) {
+      saveRaceResultToCloud({
+        circuitId: currentCircuit.id,
+        driverName: playerDisplayName,
+        teamId: season.selectedTeamId,
+        position: actualPlayerPos,
+        totalLaps: raceLaps,
+        bestLapSeconds: playerBestLapSec,
+        pointsAwarded: pointsAwarded[playerDriver.id] || 0,
+      }).catch(() => {});
+    }
+
     setSeason((prev) => ({
       ...prev,
       driverPoints: updatedDriverPoints,
@@ -3010,6 +3053,9 @@ export default function App() {
         <BankHeistMinigame
           target={activeNpcArena.target}
           arenaNpcConfig={activeNpcArena.config}
+          onRerollNpcArena={(nextTarget, nextConfig) =>
+            setActiveNpcArena({ target: nextTarget, config: nextConfig })
+          }
           onSuccess={() => setActiveNpcArena(null)}
           onCaptured={() => setActiveNpcArena(null)}
           onAbort={() => setActiveNpcArena(null)}

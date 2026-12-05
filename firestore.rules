@@ -28,6 +28,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isValidArenaRank(rank) {
+      return rank is map &&
+             rank.keys().hasAll(['rp', 'matchesPlayed', 'wins', 'totalKills', 'totalDeaths', 'bestMatchKills']) &&
+             rank.keys().hasOnly(['rp', 'matchesPlayed', 'wins', 'totalKills', 'totalDeaths', 'bestMatchKills']) &&
+             rank.rp is number && rank.rp >= 0 && rank.rp <= 10000000 &&
+             rank.matchesPlayed is number && rank.matchesPlayed >= 0 && rank.matchesPlayed <= 1000000 &&
+             rank.wins is number && rank.wins >= 0 && rank.wins <= 1000000 &&
+             rank.totalKills is number && rank.totalKills >= 0 && rank.totalKills <= 1000000 &&
+             rank.totalDeaths is number && rank.totalDeaths >= 0 && rank.totalDeaths <= 1000000 &&
+             rank.bestMatchKills is number && rank.bestMatchKills >= 0 && rank.bestMatchKills <= 10000;
+    }
+
     // Entity Validation: User Profile & Career
     function isValidUser(data) {
       return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
@@ -46,7 +58,8 @@ service cloud.firestore {
              (!('seasonStateJson' in data) || data.seasonStateJson is string) &&
              (!('activeCareerSlotId' in data) || (data.activeCareerSlotId is string && data.activeCareerSlotId.size() <= 64)) &&
              (!('careerSlotsJson' in data) || data.careerSlotsJson is string) &&
-             (!('activeMetroCitySlotId' in data) || (data.activeMetroCitySlotId is string && data.activeMetroCitySlotId.size() <= 64));
+             (!('activeMetroCitySlotId' in data) || (data.activeMetroCitySlotId is string && data.activeMetroCitySlotId.size() <= 64)) &&
+             (!('arenaRank' in data) || isValidArenaRank(data.arenaRank));
     }
 
     // Entity Validation: Metro City Multi-Slot Save (Native Firestore Maps/Lists)
@@ -98,12 +111,12 @@ service cloud.firestore {
              data.ownerUid is string && isValidId(data.ownerUid) && data.ownerUid == userId &&
              data.slotName is string && data.slotName.size() > 0 && data.slotName.size() <= 64 &&
              data.streetCash is number && data.streetCash >= -100000000 && data.streetCash <= 1000000000 &&
-             data.ownedCarIds is list && data.ownedCarIds.size() >= 1 && data.ownedCarIds.size() <= 64 &&
+             data.ownedCarIds is list && data.ownedCarIds.size() >= 1 && data.ownedCarIds.size() <= 256 &&
              data.selectedCarId is string && data.selectedCarId.size() > 0 && data.selectedCarId.size() <= 64 &&
-             (!('customPaintByCar' in data) || (data.customPaintByCar is map && data.customPaintByCar.size() <= 64)) &&
-             (!('unlockedTrimsByCar' in data) || (data.unlockedTrimsByCar is map && data.unlockedTrimsByCar.size() <= 64)) &&
-             (!('activeTrimByCar' in data) || (data.activeTrimByCar is map && data.activeTrimByCar.size() <= 64)) &&
-             (!('carModsByCar' in data) || (data.carModsByCar is map && data.carModsByCar.size() <= 64)) &&
+             (!('customPaintByCar' in data) || (data.customPaintByCar is map && data.customPaintByCar.size() <= 256)) &&
+             (!('unlockedTrimsByCar' in data) || (data.unlockedTrimsByCar is map && data.unlockedTrimsByCar.size() <= 256)) &&
+             (!('activeTrimByCar' in data) || (data.activeTrimByCar is map && data.activeTrimByCar.size() <= 256)) &&
+             (!('carModsByCar' in data) || (data.carModsByCar is map && data.carModsByCar.size() <= 256)) &&
              data.completedMissions is int && data.completedMissions >= 0 && data.completedMissions <= 500 &&
              data.completedMissionIds is list && data.completedMissionIds.size() <= 100 &&
              data.totalEarnedCash is number && data.totalEarnedCash >= 0 && data.totalEarnedCash <= 1000000000 &&
@@ -127,6 +140,35 @@ service cloud.firestore {
              data.lapTimeFormatted is string && data.lapTimeFormatted.size() <= 32 &&
              (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 64)) &&
              (!('carNumber' in data) || data.carNumber is number);
+    }
+
+    // Entity Validation: Combat Arena RP Leaderboard
+    function isValidArenaLeaderboardEntry(data, userId) {
+      let requiredFields = [
+        'userId',
+        'displayName',
+        'rp',
+        'tierId',
+        'tierName',
+        'wins',
+        'matchesPlayed',
+        'totalKills',
+        'totalDeaths',
+        'bestMatchKills',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredFields) &&
+             data.keys().hasOnly(requiredFields) &&
+             data.userId is string && isValidId(data.userId) && data.userId == userId &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 80 &&
+             data.rp is int && data.rp >= 0 && data.rp <= 10000000 &&
+             data.tierId is string && data.tierId.size() > 0 && data.tierId.size() <= 40 &&
+             data.tierName is string && data.tierName.size() > 0 && data.tierName.size() <= 40 &&
+             data.wins is int && data.wins >= 0 && data.wins <= 1000000 &&
+             data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 1000000 &&
+             data.totalKills is int && data.totalKills >= 0 && data.totalKills <= 1000000 &&
+             data.totalDeaths is int && data.totalDeaths >= 0 && data.totalDeaths <= 1000000 &&
+             data.bestMatchKills is int && data.bestMatchKills >= 0 && data.bestMatchKills <= 10000;
     }
 
     // Entity Validation: Grand Prix Race Result
@@ -217,6 +259,40 @@ service cloud.firestore {
       allow update, delete: if false; // Official lap records are immutable
     }
 
+    // 2B. Combat Arena RP Leaderboard (Public Read ordered by RP, Owner-Scoped Monotonic Write)
+    match /arenaLeaderboard/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.rp is int && resource.data.rp >= 0 && resource.data.userId is string;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().updatedAt == request.time &&
+        isValidArenaLeaderboardEntry(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        incoming().rp >= existing().rp &&
+        incoming().matchesPlayed >= existing().matchesPlayed &&
+        incoming().wins >= existing().wins &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'rp',
+          'tierId',
+          'tierName',
+          'wins',
+          'matchesPlayed',
+          'totalKills',
+          'totalDeaths',
+          'bestMatchKills',
+          'updatedAt'
+        ]) &&
+        isValidArenaLeaderboardEntry(incoming(), userId);
+
+      allow delete: if false;
+    }
+
     // 3. Grand Prix Race Results Archive
     match /raceResults/{resultId} {
       allow get: if isSignedIn() && (resource.data.userId == request.auth.uid);
@@ -231,14 +307,50 @@ service cloud.firestore {
       allow update, delete: if false; // Race finishes are permanent race records
     }
 
-    // 4. Serverless Multiplayer Grand Prix Rooms & Global Developer Notes/Bug Reports
+    // Entity Validation: Multiplayer Rooms, Telemetry & Events
+    function isValidMultiplayerRoom(data, roomCode) {
+      return (roomCode == 'GLOBAL_DEVELOPER_NOTES_V1' || roomCode == 'GLOBAL_BUG_REPORTS_V1')
+        ? (data is map && data.size() <= 25)
+        : (data.code is string && data.code == roomCode && data.code.size() <= 16 &&
+           data.hostId is string && data.hostId.size() > 0 && data.hostId.size() <= 128 &&
+           (!('mode' in data) || data.mode in ['f1', 'metro_city', 'heist_arena']) &&
+           data.status in ['lobby', 'countdown', 'racing', 'finished'] &&
+           data.players is list && data.players.size() <= 20 &&
+           (!('chat' in data) || (data.chat is list && data.chat.size() <= 50)) &&
+           (!('serverName' in data) || (data.serverName is string && data.serverName.size() <= 80)) &&
+           (!('circuitId' in data) || (data.circuitId is string && data.circuitId.size() <= 64)) &&
+           (!('maxPlayers' in data) || (data.maxPlayers is number && data.maxPlayers >= 1 && data.maxPlayers <= 20)));
+    }
+
+    function isValidRoomTelemetry(data, playerId) {
+      return data.playerId is string && data.playerId == playerId && data.playerId.size() <= 128 &&
+             data.size() <= 40;
+    }
+
+    function isValidRoomEvent(data, eventId) {
+      return data.eventId is string && data.eventId == eventId && data.eventId.size() <= 128 &&
+             data.type is string && data.type.size() > 0 && data.type.size() <= 64 &&
+             data.createdAt is number &&
+             data.size() <= 16;
+    }
+
+    // 4. Multiplayer Rooms (F1 Grand Prix, Metro City Online, Combat Arena Online) & Global Developer Docs
     match /rooms/{roomCode} {
-      allow read: if isValidId(roomCode);
-      allow write: if isValidId(roomCode);
+      allow get: if isValidId(roomCode);
+      allow list: if resource.data.mode in ['f1', 'metro_city', 'heist_arena'] || resource.data.status in ['lobby', 'racing'];
+      allow create, update: if isValidId(roomCode) && isValidMultiplayerRoom(incoming(), roomCode);
+      allow delete: if false;
 
       match /telemetry/{playerId} {
-        allow read: if isValidId(roomCode) && isValidId(playerId);
-        allow write: if isValidId(roomCode) && isValidId(playerId);
+        allow get, list: if isValidId(roomCode);
+        allow create, update: if isValidId(roomCode) && isValidId(playerId) && isValidRoomTelemetry(incoming(), playerId);
+        allow delete: if isValidId(roomCode) && isValidId(playerId);
+      }
+
+      match /events/{eventId} {
+        allow get, list: if isValidId(roomCode);
+        allow create: if isValidId(roomCode) && isValidId(eventId) && isValidRoomEvent(incoming(), eventId);
+        allow update, delete: if false;
       }
     }
   }

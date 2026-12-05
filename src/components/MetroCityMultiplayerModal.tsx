@@ -97,6 +97,14 @@ export const MetroCityMultiplayerModal: React.FC<MetroCityMultiplayerModalProps>
 
   useEffect(() => {
     if (!isOpen) return;
+    const existing = multiplayerService.getRoom();
+    if (existing && existing.mode === 'metro_city') {
+      setRoom(existing);
+      setChatMessages(existing.chat || []);
+    } else {
+      setRoom(null);
+      setChatMessages([]);
+    }
     multiplayerService.connect();
     refreshServers();
 
@@ -177,6 +185,8 @@ export const MetroCityMultiplayerModal: React.FC<MetroCityMultiplayerModalProps>
         setErrorMsg(res.error || 'Could not create Metro City server.');
         return;
       }
+      setRoom(res.room);
+      setChatMessages(res.room.chat || []);
       onEnterMetroServer(res.room);
       onClose();
     } finally {
@@ -201,6 +211,8 @@ export const MetroCityMultiplayerModal: React.FC<MetroCityMultiplayerModalProps>
         setErrorMsg(res.error || `Could not join server #${codeToUse}.`);
         return;
       }
+      setRoom(res.room);
+      setChatMessages(res.room.chat || []);
       onEnterMetroServer(res.room);
       onClose();
     } finally {
@@ -223,6 +235,8 @@ export const MetroCityMultiplayerModal: React.FC<MetroCityMultiplayerModalProps>
         setErrorMsg(res.error || 'Quick Join failed.');
         return;
       }
+      setRoom(res.room);
+      setChatMessages(res.room.chat || []);
       onEnterMetroServer(res.room);
       onClose();
     } finally {

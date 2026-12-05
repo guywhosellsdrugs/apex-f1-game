@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -9,11 +9,17 @@ import {
   Play,
   RefreshCw,
   Send,
+  Shuffle,
   Swords,
   Trophy,
   Users,
   X,
 } from 'lucide-react';
+import { getRankInfoForRp } from '../game/arenaRanks';
+import {
+  ArenaLeaderboardEntry,
+  loadArenaRpLeaderboard,
+} from '../services/firebase';
 import {
   ChatMessage,
   HeistArenaStyle,
@@ -23,7 +29,7 @@ import {
 import {
   ARENA_MAPS_CATALOG,
   buildHeistArenaSeedPayload,
-  CombatArenaMapSpec,
+  pickRandomArenaMap,
 } from './heistFloorplans';
 
 interface HeistArenaMultiplayerModalProps {
@@ -41,11 +47,13 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
   onLeaveArena,
   defaultPlayerName,
 }) => {
-  const [activeTab, setActiveTab] = useState<'browse' | 'host'>('browse');
+  const [activeTab, setActiveTab] = useState<'browse' | 'host' | 'leaderboard'>('browse');
   const [playerName, setPlayerName] = useState<string>(defaultPlayerName || 'Striker');
   const [joinCode, setJoinCode] = useState<string>('');
   const [publicRooms, setPublicRooms] = useState<RoomPublicState[]>([]);
   const [isLoadingRooms, setIsLoadingRooms] = useState<boolean>(false);
+  const [leaderboard, setLeaderboard] = useState<ArenaLeaderboardEntry[]>([]);
+  const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
@@ -54,9 +62,6 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
   const [hostStyle, setHostStyle] = useState<HeistArenaStyle>('1v1');
   const [hostMaxPlayers, setHostMaxPlayers] = useState<number>(12);
   const [hostServerName, setHostServerName] = useState<string>('');
-  const [hostTargetId, setHostTargetId] = useState<string>(
-    ARENA_MAPS_CATALOG[0]?.id || 'arena_neon_warehouse'
-  );
   const [hostIsPublic, setHostIsPublic] = useState<boolean>(true);
 
   // Connected Lobby State
@@ -68,11 +73,15 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
   const [chatInput, setChatInput] = useState<string>('');
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
-  const arenaMaps = useMemo<CombatArenaMapSpec[]>(() => ARENA_MAPS_CATALOG, []);
-
-  const selectedHostMap = useMemo(() => {
-    return arenaMaps.find((t) => t.id === hostTargetId) || arenaMaps[0];
-  }, [arenaMaps, hostTargetId]);
+  const fetchLeaderboard = useCallback(async () => {
+    setIsLoadingLeaderboard(true);
+    try {
+      const entries = await loadArenaRpLeaderboard(25);
+      setLeaderboard(entries);
+    } finally {
+      setIsLoadingLeaderboard(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (defaultPlayerName && (!playerName || playerName === 'Striker')) {
@@ -89,7 +98,23 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
 
   useEffect(() => {
     if (!isOpen) return;
+    multiplayerService.connect();
+    const existing = multiplayerService.getRoom();
+    if (existing && existing.mode === 'heist_arena') {
+      setRoom(existing);
+      setChatMessages(existing.chat || []);
+      if (existing.heistArena?.matchState === 'playing') {
+        onEnterArenaMatch(existing);
+        onClose();
+        return;
+      }
+    } else {
+      setRoom(null);
+      setChatMessages([]);
+    }
+
     fetchRooms();
+    fetchLeaderboard();
     const interval = setInterval(fetchRooms, 4500);
 
     const unsubRoom = multiplayerService.subscribeRoom((r) => {
@@ -143,7 +168,7 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
   const handleQuickJoin = async (style: HeistArenaStyle) => {
     setErrorMsg(null);
     setBusyAction(style);
-    const t = selectedHostMap || ARENA_MAPS_CATALOG[0];
+    const t = pickRandomArenaMap();
     const res = await multiplayerService.quickJoinHeistRoom({
       style,
       maxPlayers: style === '1v1' ? 2 : 12,
@@ -158,9 +183,12 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
       player: { name: cleanName },
     });
     setBusyAction(null);
-    if (!res.success) {
+    if (!res.success || !res.room) {
       setErrorMsg(res.error || 'Could not quick-join a Combat Arena lobby.');
+      return;
     }
+    setRoom(res.room);
+    setChatMessages(res.room.chat || []);
   };
 
   const handleJoinByCode = async (codeToJoin: string) => {
@@ -171,13 +199,16 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
       player: { name: cleanName },
     });
     setBusyAction(null);
-    if (!res.success) {
+    if (!res.success || !res.room) {
       setErrorMsg(res.error || 'Could not join Combat Arena lobby.');
+      return;
     }
+    setRoom(res.room);
+    setChatMessages(res.room.chat || []);
   };
 
   const handleHostCreate = async () => {
-    if (!selectedHostMap) return;
+    const randomMap = pickRandomArenaMap();
     setErrorMsg(null);
     setBusyAction('host');
     const res = await multiplayerService.hostHeistRoom({
@@ -187,19 +218,22 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
         `${cleanName}'s ${hostStyle === '1v1' ? '1v1 Duel' : 'Free-For-All'}`,
       isPublic: hostIsPublic,
       maxPlayers: hostStyle === '1v1' ? 2 : hostMaxPlayers,
-      targetId: selectedHostMap.id,
-      targetName: selectedHostMap.name,
+      targetId: randomMap.id,
+      targetName: randomMap.name,
       targetCategory: 'ARENA',
       payoutCash: 0,
-      streetLocation: selectedHostMap.sizeLabel,
-      icon: selectedHostMap.icon,
+      streetLocation: randomMap.sizeLabel,
+      icon: randomMap.icon,
       botsEnabled: false,
       player: { name: cleanName },
     });
     setBusyAction(null);
-    if (!res.success) {
+    if (!res.success || !res.room) {
       setErrorMsg(res.error || 'Failed to create Combat Arena lobby.');
+      return;
     }
+    setRoom(res.room);
+    setChatMessages(res.room.chat || []);
   };
 
   const handleStartMatch = async () => {
@@ -374,29 +408,10 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
                     <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
                       Arena Map
                     </label>
-                    <select
-                      value={arena.targetId}
-                      onChange={(e) => {
-                        const t = arenaMaps.find((x) => x.id === e.target.value);
-                        if (t) {
-                          multiplayerService.updateHeistConfig({
-                            targetId: t.id,
-                            targetName: t.name,
-                            targetCategory: 'ARENA',
-                            payoutCash: 0,
-                            streetLocation: t.sizeLabel,
-                            icon: t.icon,
-                          });
-                        }
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-semibold text-white"
-                    >
-                      {arenaMaps.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.icon} {t.name} ({t.sizeLabel})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-semibold text-amber-300 flex items-center gap-2">
+                      <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Randomly Selected ({arena.targetName})</span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -624,7 +639,7 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
               </div>
 
               {/* Navigation Tabs */}
-              <div className="flex items-center gap-2 border-b border-zinc-800 pb-3">
+              <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 pb-3">
                 <button
                   type="button"
                   onClick={() => setActiveTab('browse')}
@@ -646,6 +661,21 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
                   }`}
                 >
                   Host Custom Arena
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('leaderboard');
+                    fetchLeaderboard();
+                  }}
+                  className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer whitespace-nowrap shrink-0 border flex items-center gap-1.5 ${
+                    activeTab === 'leaderboard'
+                      ? 'bg-emerald-400 text-black border-emerald-300'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span>RP Leaderboard</span>
                 </button>
               </div>
 
@@ -763,6 +793,84 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
                     )}
                   </div>
                 </div>
+              ) : activeTab === 'leaderboard' ? (
+                <div className="flex flex-col gap-3 p-4 rounded-xl bg-zinc-900 border border-zinc-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-black text-white">Combat Arena RP Leaderboard</div>
+                      <div className="text-xs text-zinc-400">
+                        Top fighters ranked by Competitive RP across NPC and Online matches.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={fetchLeaderboard}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isLoadingLeaderboard ? 'animate-spin' : ''}`}
+                      />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+
+                  {leaderboard.length === 0 ? (
+                    <div className="py-8 rounded-xl bg-zinc-950 border border-zinc-800 text-center text-xs text-zinc-500">
+                      {isLoadingLeaderboard
+                        ? 'Loading Combat Arena RP rankings...'
+                        : 'No RP leaderboard entries yet. Finish a match to rank up!'}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5 max-h-80 overflow-y-auto pr-1">
+                      {leaderboard.map((entry, idx) => {
+                        const tier = getRankInfoForRp(entry.rp).tier;
+                        const losses = Math.max(0, entry.matchesPlayed - entry.wins);
+                        return (
+                          <div
+                            key={entry.userId}
+                            className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 ${
+                              entry.isLocal
+                                ? 'bg-amber-400/12 border-amber-400/60'
+                                : 'bg-zinc-950 border-zinc-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="w-7 text-xs font-mono font-black text-amber-300 tabular-nums shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {entry.displayName}
+                                  </span>
+                                  {entry.isLocal && (
+                                    <span className="text-[10px] font-black text-amber-400 shrink-0">
+                                      YOU
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] flex items-center gap-2 tabular-nums">
+                                  <span className="font-bold" style={{ color: tier.color }}>
+                                    {tier.name}
+                                  </span>
+                                  <span className="text-zinc-600">·</span>
+                                  <span className="text-zinc-400">
+                                    {entry.wins}W-{losses}L
+                                  </span>
+                                  <span className="text-zinc-600">·</span>
+                                  <span className="text-zinc-400">{entry.totalKills} KO</span>
+                                </div>
+                              </div>
+                            </div>
+                            <span className="text-sm font-mono font-black text-amber-300 tabular-nums shrink-0">
+                              {entry.rp.toLocaleString()} RP
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               ) : (
                 /* HOST CUSTOM ARENA TAB */
                 <div className="flex flex-col gap-4 p-4 rounded-xl bg-zinc-900 border border-zinc-800">
@@ -842,40 +950,22 @@ export const HeistArenaMultiplayerModal: React.FC<HeistArenaMultiplayerModalProp
                     </div>
                   </div>
 
-                  {/* Arena Battleground Map Picker */}
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-                      Select Arena Battleground
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
-                      {arenaMaps.map((t) => {
-                        const selected = t.id === hostTargetId;
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => setHostTargetId(t.id)}
-                            className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
-                              selected
-                                ? 'bg-amber-400/15 border-amber-400 text-white'
-                                : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-xs font-black truncate">
-                                {t.icon} {t.name}
-                              </span>
-                            </div>
-                            <div className="text-[10px] text-zinc-400 mt-1 flex items-center justify-between tabular-nums">
-                              <span>{t.sizeLabel}</span>
-                              <span className="text-cyan-400 font-bold">
-                                {t.floorsCount > 1 ? `${t.floorsCount} Floors` : 'Pure PvP'}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
+                  {/* Random Battleground Map Notice */}
+                  <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Shuffle className="w-4 h-4 text-amber-400 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-white">
+                          Arena Battleground (Randomly Selected)
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          A random map from {ARENA_MAPS_CATALOG.length} battlegrounds is chosen automatically for every lobby &amp; rematch.
+                        </div>
+                      </div>
                     </div>
+                    <span className="text-[11px] font-mono font-bold text-amber-400 shrink-0">
+                      RANDOM
+                    </span>
                   </div>
 
                   {/* Visibility */}

@@ -92,8 +92,32 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
+    multiplayerService.connect();
+
+    const syncChatFromRoom = (r: RoomPublicState | null) => {
+      if (r && Array.isArray(r.chat) && r.chat.length > 0) {
+        setChatMessages((prev) => {
+          const seen = new Set(prev.map((m) => `${m.timestamp}|${m.sender}|${m.text}`));
+          const merged = [...prev];
+          for (const m of r.chat!) {
+            const key = `${m.timestamp}|${m.sender}|${m.text}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(m);
+            }
+          }
+          return merged.sort((a, b) => a.timestamp - b.timestamp).slice(-50);
+        });
+      } else if (!r) {
+        setChatMessages([]);
+      }
+    };
+
+    syncChatFromRoom(multiplayerService.getRoom());
+
     const unsubRoom = multiplayerService.subscribeRoom((updatedRoom) => {
       setRoom(updatedRoom);
+      syncChatFromRoom(updatedRoom);
       if (updatedRoom) {
         setErrorMsg(null);
       }
@@ -104,7 +128,13 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
     });
 
     const unsubChat = multiplayerService.onChat((msg) => {
-      setChatMessages((prev) => [...prev.slice(-40), msg]);
+      setChatMessages((prev) => {
+        const key = `${msg.timestamp}|${msg.sender}|${msg.text}`;
+        if (prev.some((m) => `${m.timestamp}|${m.sender}|${m.text}` === key)) {
+          return prev;
+        }
+        return [...prev.slice(-45), msg];
+      });
     });
 
     const unsubError = multiplayerService.onError((err) => {

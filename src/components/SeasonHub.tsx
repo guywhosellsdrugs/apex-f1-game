@@ -128,9 +128,11 @@ import {
 } from '../utils/themeSettings';
 import {
   CITY_STREET_CARS,
+  CITY_HOUSES_CATALOG,
   CITY_MISSIONS_CATALOG,
   loadMetroCitySave,
   saveMetroCitySave,
+  unlockAllMetroCityCarsWithCode,
   loadMetroCitySlots,
   getActiveMetroCitySlotId,
   MetroCitySaveState,
@@ -251,6 +253,8 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
   const [showMetroCitySlotsModal, setShowMetroCitySlotsModal] = useState<boolean>(false);
   const [cityHubSubTab, setCityHubSubTab] = useState<'garage' | 'dealership' | 'missions'>('garage');
   const [cityCarFilter, setCityCarFilter] = useState<StreetCarFilterBucket>('all');
+  const [cityAccessCodeInput, setCityAccessCodeInput] = useState<string>('');
+  const [cityAccessCodeFeedback, setCityAccessCodeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [showGoogleMapsModal, setShowGoogleMapsModal] = useState<boolean>(false);
   const [selectedLaps, setSelectedLaps] = useState<number>(season.lapCount || 5);
 
@@ -323,6 +327,21 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
     saveMetroCitySave(next);
     setCitySave(next);
     setNotificationMsg(`PURCHASED & EQUIPPED: ${spec.name} added to your Street Garage for $${spec.price.toLocaleString()}!`);
+  };
+
+  const handleRedeemCityAccessCode = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const res = unlockAllMetroCityCarsWithCode(cityAccessCodeInput);
+    if (res.success && res.state) {
+      soundEngine.playStartLightBeep(true);
+      setCitySave(res.state);
+      setCityAccessCodeInput('');
+      setCityAccessCodeFeedback({ ok: true, text: res.message });
+      setNotificationMsg(res.message);
+    } else {
+      soundEngine.playCrash(0.15);
+      setCityAccessCodeFeedback({ ok: false, text: res.message });
+    }
   };
 
   const handleBuyOrSelectMetroCarTrim = (carId: string, trimId: string) => {
@@ -7724,7 +7743,7 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
 
                   {/* Player Street Stats & Instant Drive Out Button */}
                   <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-3 shrink-0">
-                    <div className="grid grid-cols-3 gap-2.5 bg-black/50 border border-white/10 rounded-2xl p-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-black/50 border border-white/10 rounded-2xl p-3">
                       <div className="px-2">
                         <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-400 block">
                           Street Cash
@@ -7733,7 +7752,7 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                           ${citySave.streetCash.toLocaleString()}
                         </span>
                       </div>
-                      <div className="px-2 border-l border-white/10">
+                      <div className="px-2 sm:border-l border-white/10">
                         <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-400 block">
                           Street Rep
                         </span>
@@ -7747,6 +7766,14 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                         </span>
                         <span className="text-lg font-mono font-black text-sky-400">
                           {citySave.ownedCarIds.length}/{CITY_STREET_CARS.length}
+                        </span>
+                      </div>
+                      <div className="px-2 border-l border-white/10">
+                        <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-400 block">
+                          Real Estate
+                        </span>
+                        <span className="text-lg font-mono font-black text-teal-400">
+                          {citySave.ownedHouseIds.length}/{CITY_HOUSES_CATALOG.length}
                         </span>
                       </div>
                     </div>
@@ -7936,6 +7963,40 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                     </button>
                   </div>
 
+                  <form
+                    onSubmit={handleRedeemCityAccessCode}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-zinc-900/90 border border-white/10"
+                  >
+                    <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                      <input
+                        type="text"
+                        value={cityAccessCodeInput}
+                        onChange={(e) => {
+                          setCityAccessCodeInput(e.target.value);
+                          if (cityAccessCodeFeedback) setCityAccessCodeFeedback(null);
+                        }}
+                        placeholder="Enter access code..."
+                        className="flex-1 max-w-xs bg-black/60 border border-white/15 focus:border-emerald-400 rounded-xl px-3 py-1.5 text-xs font-mono text-white placeholder-zinc-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!cityAccessCodeInput.trim()}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black font-black text-xs uppercase tracking-wider cursor-pointer transition-all"
+                      >
+                        Redeem
+                      </button>
+                    </div>
+                    {cityAccessCodeFeedback && (
+                      <span
+                        className={`text-xs font-bold ${
+                          cityAccessCodeFeedback.ok ? 'text-emerald-300' : 'text-rose-400'
+                        }`}
+                      >
+                        {cityAccessCodeFeedback.text}
+                      </span>
+                    )}
+                  </form>
+
                   <div className="flex flex-wrap items-center gap-2">
                     {([
                       { id: 'all', label: 'ALL VEHICLES' },
@@ -8119,6 +8180,40 @@ export const SeasonHub: React.FC<SeasonHubProps> = ({
                       Available Street Cash: ${citySave.streetCash.toLocaleString()}
                     </div>
                   </div>
+
+                  <form
+                    onSubmit={handleRedeemCityAccessCode}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-zinc-900/90 border border-white/10"
+                  >
+                    <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                      <input
+                        type="text"
+                        value={cityAccessCodeInput}
+                        onChange={(e) => {
+                          setCityAccessCodeInput(e.target.value);
+                          if (cityAccessCodeFeedback) setCityAccessCodeFeedback(null);
+                        }}
+                        placeholder="Enter access code..."
+                        className="flex-1 max-w-xs bg-black/60 border border-white/15 focus:border-amber-400 rounded-xl px-3 py-1.5 text-xs font-mono text-white placeholder-zinc-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!cityAccessCodeInput.trim()}
+                        className="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-black font-black text-xs uppercase tracking-wider cursor-pointer transition-all"
+                      >
+                        Redeem
+                      </button>
+                    </div>
+                    {cityAccessCodeFeedback && (
+                      <span
+                        className={`text-xs font-bold ${
+                          cityAccessCodeFeedback.ok ? 'text-emerald-300' : 'text-rose-400'
+                        }`}
+                      >
+                        {cityAccessCodeFeedback.text}
+                      </span>
+                    )}
+                  </form>
 
                   <div className="flex flex-wrap items-center gap-2">
                     {([

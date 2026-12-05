@@ -462,6 +462,18 @@ export const RaceView: React.FC<RaceViewProps> = ({
     'police' | 'missions' | 'jobs' | 'heists' | 'houses' | 'garage' | 'dealership' | 'graphics'
   >('police');
   const [cityCarFilter, setCityCarFilter] = useState<StreetCarFilterBucket>('all');
+  const [cityAccessCodeInput, setCityAccessCodeInput] = useState<string>('');
+  const [cityAccessCodeFeedback, setCityAccessCodeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const handleRedeemInCityAccessCode = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!physicsRef.current) return;
+    const res = physicsRef.current.unlockAllCityStreetCarsWithCode(cityAccessCodeInput);
+    setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+    setCityAccessCodeFeedback({ ok: res.success, text: res.message });
+    if (res.success) {
+      setCityAccessCodeInput('');
+    }
+  };
   const [cityJobFilter, setCityJobFilter] = useState<
     'all' | 'outdoor' | 'indoor' | 'Delivery & Freight' | 'Passenger & VIP' | 'Utility & Specialty'
   >('all');
@@ -1375,6 +1387,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
     };
 
     if (isCityMultiplayer && multiplayerRoom) {
+      multiplayerService.connect();
       const localId = multiplayerService.getLocalPlayerId();
       physics.setMultiplayerAiPoliceDisabled(multiplayerRoom.aiPoliceEnabled === false);
       syncCrewStateToPhysics(multiplayerRoom, physics);
@@ -1674,48 +1687,51 @@ export const RaceView: React.FC<RaceViewProps> = ({
     };
 
     const applyContinuousDynamicQuality = (q: number, persistProfile = false, nowTime = performance.now()) => {
-      const minAllowedQ = isConservativeDynamic ? 0.04 : 0.08;
+      const minAllowedQ = isConservativeDynamic ? 0.03 : 0.06;
       const clampedQ = Math.max(minAllowedQ, Math.min(1.0, q));
       dynamicQualityFactor = clampedQ;
 
       // 1. Resolution Scaling:
-      // In Conservative Dynamic (60+ FPS Lock), smoothly sacrifice sharpness down to 0.50x render scale
-      // whenever needed so frame times stay strictly <= 16.6ms (60+ FPS guaranteed even if slightly soft).
+      // In Conservative Dynamic (60+ FPS Lock), smoothly scale render resolution down to 0.38x
+      // whenever needed so frame times stay strictly <= 16.6ms (60+ FPS guaranteed with zero lag).
       const devicePR = window.devicePixelRatio || 1;
       let targetScale: number;
       if (isAggressiveDynamic) {
         const desiredScale =
           clampedQ >= 0.78
             ? Math.min(devicePR, 1.4)
-            : clampedQ >= 0.45
-            ? Math.min(devicePR, 1.2)
-            : Math.min(devicePR, 1.0);
-        targetScale = Math.max(1.0, Math.round(desiredScale / 0.05) * 0.05);
+            : clampedQ >= 0.50
+            ? Math.min(devicePR, 1.15)
+            : clampedQ >= 0.25
+            ? Math.min(devicePR, 0.9)
+            : 0.65;
+        targetScale = Math.max(0.60, Math.round(desiredScale / 0.05) * 0.05);
       } else {
-        if (clampedQ >= 0.88 && emaWorkMs < 8.5) {
+        if (clampedQ >= 0.90 && emaWorkMs < 8.5) {
           targetScale = Math.max(1.0, Math.min(devicePR, 1.0));
         } else {
-          const normalized = Math.max(0, Math.min(1, clampedQ / 0.88));
-          const rawScale = 0.50 + Math.pow(normalized, 0.85) * 0.50;
-          targetScale = Math.max(0.50, Math.min(1.0, Math.round(rawScale / 0.05) * 0.05));
+          const normalized = Math.max(0, Math.min(1, clampedQ / 0.90));
+          const rawScale = 0.38 + Math.pow(normalized, 0.85) * 0.62;
+          targetScale = Math.max(0.38, Math.min(1.0, Math.round(rawScale / 0.05) * 0.05));
         }
       }
 
-      const prCooldownMs = isConservativeDynamic ? 320 : 1200;
+      const prCooldownMs = isConservativeDynamic ? 240 : 600;
       if (Math.abs(targetScale - appliedPixelRatio) >= 0.04 && nowTime - lastPixelRatioChangeTime > prCooldownMs) {
         lastPixelRatioChangeTime = nowTime;
         appliedPixelRatio = Number(targetScale.toFixed(2));
         renderer.setPixelRatio(appliedPixelRatio);
+        composer?.setPixelRatio(appliedPixelRatio);
       }
 
       // 2. Smart Scenery, Sky, Fog, Reflector & Distance Culling Matrix:
-      const sceneryCullThreshold = isAggressiveDynamic ? 0.22 : 0.68;
+      const sceneryCullThreshold = isAggressiveDynamic ? 0.26 : 0.64;
       const showOuterScenery = clampedQ >= sceneryCullThreshold;
       if (track.sceneryGroup && !track.isCityDriving && track.sceneryGroup.visible !== showOuterScenery) {
         track.sceneryGroup.visible = showOuterScenery;
       }
 
-      const showSkyAndFog = isAggressiveDynamic ? clampedQ >= 0.14 : clampedQ >= 0.25;
+      const showSkyAndFog = isAggressiveDynamic ? clampedQ >= 0.16 : clampedQ >= 0.24;
       if (skyDomeMesh && skyDomeMesh.visible !== (!isCityDrivingMode && showSkyAndFog)) {
         skyDomeMesh.visible = !isCityDrivingMode && showSkyAndFog;
       }
@@ -1737,7 +1753,9 @@ export const RaceView: React.FC<RaceViewProps> = ({
           comboLabel = 'Crisp HD · 60+ Lock';
         }
       } else {
-        if (clampedQ >= 0.65) {
+        if (appliedPixelRatio < 0.99) {
+          comboLabel = `Smooth Floor · ${Math.round(appliedPixelRatio * 100)}% Scale`;
+        } else if (clampedQ >= 0.65) {
           comboLabel = 'High Visuals · Full Scenery';
         } else if (clampedQ >= 0.35) {
           comboLabel = 'Balanced Visuals · Smooth Floor';
@@ -1748,17 +1766,17 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
       dynamicReflectionCadence = 0;
 
-      // 3. Continuous Camera Draw Distance (aggressive floor down to 200m under 60+ FPS pressure)
+      // 3. Continuous Camera Draw Distance (aggressive floor down to 180m in City / 230m on Track under struggle)
       const rawFar = isConservativeDynamic
         ? isCityDrivingMode
-          ? Math.round(200 + clampedQ * 560)
+          ? Math.round(180 + clampedQ * 560)
           : showOuterScenery
           ? Math.round(520 + clampedQ * 680)
-          : Math.round(270 + clampedQ * 420)
+          : Math.round(230 + clampedQ * 420)
         : showOuterScenery
-        ? Math.round(780 + clampedQ * 720)
-        : Math.round(460 + clampedQ * 520);
-      const targetFar = isCityDrivingMode && !isConservativeDynamic ? Math.max(700, rawFar) : rawFar;
+        ? Math.round(680 + clampedQ * 760)
+        : Math.round(360 + clampedQ * 480);
+      const targetFar = isCityDrivingMode && !isConservativeDynamic ? Math.max(460, rawFar) : rawFar;
       if (Math.abs(camera.far - targetFar) > 25) {
         camera.far = targetFar;
         camera.updateProjectionMatrix();
@@ -1933,7 +1951,7 @@ export const RaceView: React.FC<RaceViewProps> = ({
           }
         }
 
-        // Universal Device Struggle Detection: sheds distant chunks & draw load immediately below 60 FPS in Conservative Dynamic
+        // Universal Device Struggle Detection: proactively defends 60+ FPS across ALL presets
         if (frameCount >= 8) {
           if (isConservativeDynamic) {
             if (emaFrameMs > 16.8 || exactFps < 59.6 || emaWorkMs > 10.2) {
@@ -1949,11 +1967,11 @@ export const RaceView: React.FC<RaceViewProps> = ({
               struggleGoodWindows = Math.max(0, struggleGoodWindows - 1);
             }
           } else {
-            if (emaFrameMs > 21.2 || exactFps < 45.0) {
+            if (emaFrameMs > 17.8 || exactFps < 56.5 || emaWorkMs > 11.8) {
               struggleGoodWindows = 0;
-              const drop = exactFps < 30 ? 0.14 : exactFps < 38 ? 0.09 : 0.055;
-              struggleChunkScale = Math.max(0.25, struggleChunkScale - drop);
-            } else if (emaFrameMs < 16.4 && exactFps >= 57.5) {
+              const drop = exactFps < 36 ? 0.16 : exactFps < 48 ? 0.11 : 0.065;
+              struggleChunkScale = Math.max(0.20, struggleChunkScale - drop);
+            } else if (emaFrameMs < 16.5 && exactFps >= 58.8 && emaWorkMs <= 9.8) {
               struggleGoodWindows++;
               if (struggleGoodWindows >= 10 && struggleChunkScale < 1.0) {
                 struggleChunkScale = Math.min(1.0, struggleChunkScale + 0.025);
@@ -1963,32 +1981,63 @@ export const RaceView: React.FC<RaceViewProps> = ({
             }
           }
 
-          if (!isDynamicMode && isCityDrivingMode) {
-            const minFar = gfxPreset.id === 'retro_pixel' ? 320 : 600;
-            const desiredFar = Math.max(minFar, Math.round(baseNonDynamicFar * (0.52 + 0.48 * struggleChunkScale)));
-            if (Math.abs(camera.far - desiredFar) > 45) {
+          if (!isDynamicMode) {
+            const minFar = isCityDrivingMode
+              ? gfxPreset.id === 'retro_pixel'
+                ? 240
+                : 320
+              : gfxPreset.id === 'retro_pixel'
+              ? 360
+              : 460;
+            const desiredFar = Math.max(
+              minFar,
+              Math.round(baseNonDynamicFar * (0.38 + 0.62 * struggleChunkScale))
+            );
+            if (Math.abs(camera.far - desiredFar) > 40) {
               camera.far = desiredFar;
               camera.updateProjectionMatrix();
             }
-            if (gfxPreset.id === 'ultra' || gfxPreset.id === 'high') {
+
+            if (gfxPreset.id !== 'retro_pixel') {
+              const minScale = gfxPreset.id === 'low' || gfxPreset.id === 'retro' ? 0.65 : 0.55;
               const desiredPR =
-                struggleChunkScale < 0.72
-                  ? Math.max(1.0, Number((initialPixelRatio * (0.72 + 0.28 * struggleChunkScale)).toFixed(2)))
+                struggleChunkScale < 0.85
+                  ? Math.max(
+                      minScale,
+                      Number((initialPixelRatio * (0.45 + 0.55 * struggleChunkScale)).toFixed(2))
+                    )
                   : initialPixelRatio;
-              if (Math.abs(renderer.getPixelRatio() - desiredPR) > 0.08) {
+              if (Math.abs(renderer.getPixelRatio() - desiredPR) > 0.05) {
                 renderer.setPixelRatio(desiredPR);
                 composer?.setPixelRatio(desiredPR);
               }
-              if (bloomPassRef) {
-                bloomPassRef.enabled = struggleChunkScale >= 0.44;
+            }
+
+            if (bloomPassRef) {
+              bloomPassRef.enabled = struggleChunkScale >= 0.72;
+            }
+            if (renderer.shadowMap.enabled) {
+              const allowShadowsNow = struggleChunkScale >= 0.62;
+              if (sunLight.castShadow !== allowShadowsNow) {
+                sunLight.castShadow = allowShadowsNow;
+                renderer.shadowMap.autoUpdate = allowShadowsNow;
               }
             }
+            if (track.sceneryGroup && !track.isCityDriving) {
+              const showTrackScenery = struggleChunkScale >= 0.45;
+              if (track.sceneryGroup.visible !== showTrackScenery) {
+                track.sceneryGroup.visible = showTrackScenery;
+              }
+            }
+            track.setDynamicReflectorsHidden?.(
+              gfxPreset.id === 'low' || gfxPreset.id === 'retro_pixel' || struggleChunkScale < 0.85
+            );
           }
         }
 
         if (isConservativeDynamic && frameCount >= 4) {
           // CONSERVATIVE DYNAMIC (HARD 60+ FPS LOCK):
-          // Rapidly downscales resolution (down to 0.50x), draw distance, and chunk load so FPS never dips below 60.
+          // Rapidly downscales resolution (down to 0.38x), draw distance, and chunk load so FPS stays 60+.
           if (exactFps < 59.6 || measuredMsRaw > 16.8 || emaWorkMs > 10.2) {
             lastEmergencyDropFrame = frameCount;
             const deficit = Math.max(0.5, 60.0 - exactFps);
@@ -2014,29 +2063,28 @@ export const RaceView: React.FC<RaceViewProps> = ({
             applyContinuousDynamicQuality(dynamicQualityFactor + 0.012, true, time);
           }
         } else if (isAggressiveDynamic && frameCount >= 3) {
-          // AGGRESSIVE DYNAMIC:
-          // Prioritizes visual quality in the 46–60+ FPS zone, with a hard playable floor at 43.5 FPS so it NEVER drops to 20–30 FPS!
-          const playableFloorFps = 43.8;
-          const qualityTargetFps = 50.5;
-          if (exactFps < playableFloorFps || measuredMsRaw > 22.8) {
+          // AGGRESSIVE DYNAMIC (60+ FPS target with smooth resolution & draw-distance scaling):
+          const playableFloorFps = 52.0;
+          const qualityTargetFps = 57.5;
+          if (exactFps < playableFloorFps || measuredMsRaw > 19.2) {
             lastEmergencyDropFrame = frameCount;
             const deficit = Math.max(2, playableFloorFps - exactFps);
             const dropAmount = Math.min(
-              0.35,
-              Math.max(0.14, (deficit / 45) * 0.70 + (exactFps < 36 ? 0.18 : 0.09))
+              0.38,
+              Math.max(0.14, (deficit / 55) * 0.72 + (exactFps < 42 ? 0.18 : 0.09))
             );
             applyContinuousDynamicQuality(dynamicQualityFactor - dropAmount, true, time);
-          } else if (exactFps < qualityTargetFps || measuredMsRaw > 19.8) {
+          } else if (exactFps < qualityTargetFps || measuredMsRaw > 17.4) {
             const deficit = Math.max(1, qualityTargetFps - exactFps);
-            const dropAmount = Math.min(0.09, Math.max(0.025, (deficit / 60) * 0.28));
+            const dropAmount = Math.min(0.12, Math.max(0.03, (deficit / 60) * 0.34));
             applyContinuousDynamicQuality(dynamicQualityFactor - dropAmount, true, time);
           } else if (
-            frameCount - lastEmergencyDropFrame > 45 &&
-            exactFps >= 55.5 &&
-            measuredMsRaw <= 18.0 &&
+            frameCount - lastEmergencyDropFrame > 60 &&
+            exactFps >= 59.2 &&
+            measuredMsRaw <= 16.9 &&
             dynamicQualityFactor < 1.0
           ) {
-            applyContinuousDynamicQuality(dynamicQualityFactor + 0.02, true, time);
+            applyContinuousDynamicQuality(dynamicQualityFactor + 0.018, true, time);
           }
         }
       }
@@ -2662,9 +2710,11 @@ export const RaceView: React.FC<RaceViewProps> = ({
 
       const isUltra = gfxPreset.id === 'ultra';
       const allowDynamicComposer =
-        !isConservativeDynamic || (dynamicQualityFactor >= 0.88 && emaWorkMs < 8.5);
+        struggleChunkScale >= 0.65 &&
+        (!isConservativeDynamic || (dynamicQualityFactor >= 0.88 && emaWorkMs < 8.5));
       const useComposer =
-        isUltra || (motionBlurEnabledRef.current && allowDynamicComposer && gfxPreset.id !== 'retro_pixel');
+        (isUltra && struggleChunkScale >= 0.55) ||
+        (motionBlurEnabledRef.current && allowDynamicComposer && gfxPreset.id !== 'retro_pixel');
       if (useComposer) {
         const comp = initComposer();
         if (motionBlurPass) {
@@ -7751,9 +7801,35 @@ export const RaceView: React.FC<RaceViewProps> = ({
                 {/* TAB 4: REAL ESTATE & HOUSES PORTFOLIO */}
                 {cityTabletTab === 'houses' && (
                   <div className="flex flex-col gap-3 overflow-y-auto pr-1">
-                    <div className="text-xs text-zinc-300 bg-zinc-900/60 p-3 rounded-xl border border-white/10">
-                      Invest in residential homes across Pine Crest Suburbs and Downtown Penthouses! Every owned house pays passive rent income every 30 seconds directly to your account!
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-300 bg-zinc-900/60 p-3 rounded-xl border border-white/10">
+                      <span className="flex-1 min-w-[220px]">
+                        Invest in residential homes across Pine Crest Suburbs and Downtown Penthouses! Every owned house pays passive rent income every 30 seconds directly to your account!
+                      </span>
+                      <form onSubmit={handleRedeemInCityAccessCode} className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="text"
+                          value={cityAccessCodeInput}
+                          onChange={(e) => {
+                            setCityAccessCodeInput(e.target.value);
+                            if (cityAccessCodeFeedback) setCityAccessCodeFeedback(null);
+                          }}
+                          placeholder="Enter access code..."
+                          className="w-40 bg-zinc-950 border border-white/15 focus:border-teal-400 rounded-lg px-2.5 py-1 text-[11px] font-mono text-white placeholder-zinc-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!cityAccessCodeInput.trim()}
+                          className="px-2.5 py-1 rounded-lg bg-teal-400 hover:bg-teal-300 disabled:opacity-40 text-black font-black text-[10px] uppercase cursor-pointer"
+                        >
+                          Redeem
+                        </button>
+                      </form>
                     </div>
+                    {cityAccessCodeFeedback && (
+                      <div className={`text-[11px] font-bold px-3 py-1.5 rounded-xl border ${cityAccessCodeFeedback.ok ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300' : 'bg-rose-950/50 border-rose-500/40 text-rose-300'}`}>
+                        {cityAccessCodeFeedback.text}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                       {CITY_HOUSES_CATALOG.map((house) => {
@@ -7887,29 +7963,55 @@ export const RaceView: React.FC<RaceViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Category Filter Bar */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {([
-                        { id: 'all', label: 'ALL' },
-                        { id: 'pickups', label: 'PICKUPS & 4x4' },
-                        { id: 'suvs', label: 'SUVs' },
-                        { id: 'muscle_jdm', label: 'MUSCLE & JDM' },
-                        { id: 'exotics', label: 'EXOTICS' },
-                      ] as const).map((tab) => (
+                    {/* Category Filter Bar + Access Code Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {([
+                          { id: 'all', label: 'ALL' },
+                          { id: 'pickups', label: 'PICKUPS & 4x4' },
+                          { id: 'suvs', label: 'SUVs' },
+                          { id: 'muscle_jdm', label: 'MUSCLE & JDM' },
+                          { id: 'exotics', label: 'EXOTICS' },
+                        ] as const).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setCityCarFilter(tab.id)}
+                            className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer border transition-all ${
+                              cityCarFilter === tab.id
+                                ? 'bg-purple-500 text-white border-purple-300'
+                                : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                      <form onSubmit={handleRedeemInCityAccessCode} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={cityAccessCodeInput}
+                          onChange={(e) => {
+                            setCityAccessCodeInput(e.target.value);
+                            if (cityAccessCodeFeedback) setCityAccessCodeFeedback(null);
+                          }}
+                          placeholder="Enter access code..."
+                          className="w-40 bg-zinc-950 border border-white/15 focus:border-purple-400 rounded-lg px-2.5 py-1 text-[11px] font-mono text-white placeholder-zinc-500 focus:outline-none"
+                        />
                         <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setCityCarFilter(tab.id)}
-                          className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer border transition-all ${
-                            cityCarFilter === tab.id
-                              ? 'bg-purple-500 text-white border-purple-300'
-                              : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
-                          }`}
+                          type="submit"
+                          disabled={!cityAccessCodeInput.trim()}
+                          className="px-2.5 py-1 rounded-lg bg-purple-500 hover:bg-purple-400 disabled:opacity-40 text-white font-black text-[10px] uppercase cursor-pointer"
                         >
-                          {tab.label}
+                          Redeem
                         </button>
-                      ))}
+                      </form>
                     </div>
+                    {cityAccessCodeFeedback && (
+                      <div className={`text-[11px] font-bold px-3 py-1.5 rounded-xl border ${cityAccessCodeFeedback.ok ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300' : 'bg-rose-950/50 border-rose-500/40 text-rose-300'}`}>
+                        {cityAccessCodeFeedback.text}
+                      </div>
+                    )}
 
                     {/* Owned Cars Grid (Sorted Least to Most Expensive) */}
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -7955,12 +8057,59 @@ export const RaceView: React.FC<RaceViewProps> = ({
                                   <span className="text-[8px] text-zinc-500 block">TOP</span>
                                   <span className="text-sky-400 font-bold">{eff.topSpeedKmh}</span>
                                 </div>
-                                <div className="bg-black/60 p-1.5 rounded-lg border border-white/5">
-                                  <span className="text-[8px] text-zinc-500 block">OFF-RD</span>
-                                  <span className={`font-bold ${tier.colorClass}`}>{eff.offRoadScore}</span>
+                                  <div className="bg-black/60 p-1.5 rounded-lg border border-white/5">
+                                    <span className="text-[8px] text-zinc-500 block">OFF-RD</span>
+                                    <span className={`font-bold ${tier.colorClass}`}>{eff.offRoadScore}</span>
+                                  </div>
                                 </div>
                               </div>
-                            </div>
+
+                              {/* Trim Levels */}
+                              <div className="flex flex-col gap-1 pt-2 border-t border-white/10">
+                                <span className="text-[9px] font-mono uppercase text-zinc-400 font-bold">
+                                  🔧 Trim Levels ({car.trims.length}):
+                                </span>
+                                {car.trims.map((trim) => {
+                                  const unlockedTrims =
+                                    cityPursuitStats.unlockedTrimsByCar?.[car.id] ||
+                                    (car.trims[0] ? [car.trims[0].id] : []);
+                                  const isTrimActive = activeTrimId === trim.id;
+                                  const isTrimOwned =
+                                    unlockedTrims.includes(trim.id) || trim.upgradePrice === 0;
+                                  const canAffordTrim = cityPursuitStats.streetCash >= trim.upgradePrice;
+                                  return (
+                                    <button
+                                      key={trim.id}
+                                      type="button"
+                                      disabled={!isTrimOwned && !canAffordTrim}
+                                      onClick={() => {
+                                        physicsRef.current?.buyOrSelectCityCarTrim(car.id, trim.id);
+                                        if (physicsRef.current) {
+                                          setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                                        }
+                                      }}
+                                      className={`w-full px-2.5 py-1 rounded-lg border text-left flex items-center justify-between gap-1.5 text-[10px] font-mono transition-all cursor-pointer ${
+                                        isTrimActive
+                                          ? 'bg-purple-500/25 border-purple-400 text-white font-black'
+                                          : isTrimOwned
+                                          ? 'bg-black/50 hover:bg-zinc-800 border-emerald-500/30 text-zinc-200'
+                                          : canAffordTrim
+                                          ? 'bg-black/50 hover:bg-amber-500/15 border-amber-500/30 text-zinc-200'
+                                          : 'bg-black/30 border-white/5 text-zinc-500 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <span className="truncate">{trim.name} · {trim.horsepower} HP</span>
+                                      <span className="shrink-0 font-black">
+                                        {isTrimActive
+                                          ? '✓ ACTIVE'
+                                          : isTrimOwned
+                                          ? 'EQUIP'
+                                          : `+$${trim.upgradePrice.toLocaleString()}`}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
 
                             <div className="flex items-center gap-2">
                               <button
@@ -7988,29 +8137,55 @@ export const RaceView: React.FC<RaceViewProps> = ({
                 {/* TAB 6: AUTO DEALERSHIP SHOWROOM */}
                 {cityTabletTab === 'dealership' && (
                   <div className="flex flex-col gap-3 overflow-y-auto pr-1">
-                    {/* Category Filter Bar */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {([
-                        { id: 'all', label: 'ALL' },
-                        { id: 'pickups', label: 'PICKUPS & 4x4' },
-                        { id: 'suvs', label: 'SUVs' },
-                        { id: 'muscle_jdm', label: 'MUSCLE & JDM' },
-                        { id: 'exotics', label: 'EXOTICS' },
-                      ] as const).map((tab) => (
+                    {/* Category Filter Bar + Access Code Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {([
+                          { id: 'all', label: 'ALL' },
+                          { id: 'pickups', label: 'PICKUPS & 4x4' },
+                          { id: 'suvs', label: 'SUVs' },
+                          { id: 'muscle_jdm', label: 'MUSCLE & JDM' },
+                          { id: 'exotics', label: 'EXOTICS' },
+                        ] as const).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setCityCarFilter(tab.id)}
+                            className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer border transition-all ${
+                              cityCarFilter === tab.id
+                                ? 'bg-amber-400 text-black border-amber-200'
+                                : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                      <form onSubmit={handleRedeemInCityAccessCode} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={cityAccessCodeInput}
+                          onChange={(e) => {
+                            setCityAccessCodeInput(e.target.value);
+                            if (cityAccessCodeFeedback) setCityAccessCodeFeedback(null);
+                          }}
+                          placeholder="Enter access code..."
+                          className="w-40 bg-zinc-950 border border-white/15 focus:border-amber-400 rounded-lg px-2.5 py-1 text-[11px] font-mono text-white placeholder-zinc-500 focus:outline-none"
+                        />
                         <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setCityCarFilter(tab.id)}
-                          className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer border transition-all ${
-                            cityCarFilter === tab.id
-                              ? 'bg-amber-400 text-black border-amber-200'
-                              : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
-                          }`}
+                          type="submit"
+                          disabled={!cityAccessCodeInput.trim()}
+                          className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-black font-black text-[10px] uppercase cursor-pointer"
                         >
-                          {tab.label}
+                          Redeem
                         </button>
-                      ))}
+                      </form>
                     </div>
+                    {cityAccessCodeFeedback && (
+                      <div className={`text-[11px] font-bold px-3 py-1.5 rounded-xl border ${cityAccessCodeFeedback.ok ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300' : 'bg-rose-950/50 border-rose-500/40 text-rose-300'}`}>
+                        {cityAccessCodeFeedback.text}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                       {CITY_STREET_CARS.filter(
@@ -8065,6 +8240,56 @@ export const RaceView: React.FC<RaceViewProps> = ({
                                   <span className="text-[8px] text-zinc-500 block">OFF-RD</span>
                                   <span className={`font-bold ${tier.colorClass}`}>{eff.offRoadScore}</span>
                                 </div>
+                              </div>
+
+                              {/* Trim Levels */}
+                              <div className="flex flex-col gap-1 pt-2 mt-2 border-t border-white/10">
+                                <span className="text-[9px] font-mono uppercase text-zinc-400 font-bold">
+                                  🔧 Trim Levels ({car.trims.length}):
+                                </span>
+                                {car.trims.map((trim) => {
+                                  const unlockedTrims =
+                                    cityPursuitStats.unlockedTrimsByCar?.[car.id] ||
+                                    (car.trims[0] ? [car.trims[0].id] : []);
+                                  const isTrimActive = activeTrimId === trim.id;
+                                  const isTrimOwned =
+                                    isOwned && (unlockedTrims.includes(trim.id) || trim.upgradePrice === 0);
+                                  const trimTotalCost = (isOwned ? 0 : car.price) + trim.upgradePrice;
+                                  const canAffordTrim = cityPursuitStats.streetCash >= trimTotalCost;
+                                  return (
+                                    <button
+                                      key={trim.id}
+                                      type="button"
+                                      disabled={!isTrimOwned && !canAffordTrim}
+                                      onClick={() => {
+                                        physicsRef.current?.buyOrSelectCityCarTrim(car.id, trim.id);
+                                        if (physicsRef.current) {
+                                          setCityPursuitStats({ ...physicsRef.current.cityPursuitStats });
+                                        }
+                                      }}
+                                      className={`w-full px-2.5 py-1 rounded-lg border text-left flex items-center justify-between gap-1.5 text-[10px] font-mono transition-all cursor-pointer ${
+                                        isTrimActive
+                                          ? 'bg-amber-500/25 border-amber-400 text-white font-black'
+                                          : isTrimOwned
+                                          ? 'bg-black/50 hover:bg-zinc-800 border-emerald-500/30 text-zinc-200'
+                                          : canAffordTrim
+                                          ? 'bg-black/50 hover:bg-amber-500/15 border-amber-500/30 text-zinc-200'
+                                          : 'bg-black/30 border-white/5 text-zinc-500 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <span className="truncate">{trim.name} · {trim.horsepower} HP</span>
+                                      <span className="shrink-0 font-black">
+                                        {isTrimActive
+                                          ? '✓ ACTIVE'
+                                          : isTrimOwned
+                                          ? 'EQUIP'
+                                          : trim.upgradePrice === 0 && car.price === 0
+                                          ? 'FREE'
+                                          : `+$${trim.upgradePrice.toLocaleString()}`}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </div>
 

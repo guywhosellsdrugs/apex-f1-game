@@ -6913,6 +6913,119 @@ export function saveMetroCitySave(state: MetroCitySaveState): void {
   }
 }
 
+export const METRO_CITY_UNLOCK_ALL_CARS_CODE = '20127164354287';
+const METRO_CITY_ACCESS_CODE_CASH_GRANT = 1_000_000;
+
+export function unlockAllMetroCityCarsWithCode(
+  rawCode: string,
+  stateOverride?: MetroCitySaveState
+): {
+  success: boolean;
+  newlyUnlockedCount: number;
+  newlyUnlockedTrimsCount: number;
+  newlyUnlockedHousesCount: number;
+  cashGranted: number;
+  totalCars: number;
+  totalHouses: number;
+  state?: MetroCitySaveState;
+  message: string;
+} {
+  const cleaned = String(rawCode || '').trim();
+  if (!cleaned) {
+    return {
+      success: false,
+      newlyUnlockedCount: 0,
+      newlyUnlockedTrimsCount: 0,
+      newlyUnlockedHousesCount: 0,
+      cashGranted: 0,
+      totalCars: CITY_STREET_CARS.length,
+      totalHouses: CITY_HOUSES_CATALOG.length,
+      message: 'Please enter an access code.',
+    };
+  }
+  if (cleaned !== METRO_CITY_UNLOCK_ALL_CARS_CODE) {
+    return {
+      success: false,
+      newlyUnlockedCount: 0,
+      newlyUnlockedTrimsCount: 0,
+      newlyUnlockedHousesCount: 0,
+      cashGranted: 0,
+      totalCars: CITY_STREET_CARS.length,
+      totalHouses: CITY_HOUSES_CATALOG.length,
+      message: 'Invalid access code.',
+    };
+  }
+
+  const baseState = normalizeMetroCitySave(stateOverride || loadMetroCitySave());
+  const ownedSet = new Set(baseState.ownedCarIds);
+  const nextUnlockedTrims = { ...(baseState.unlockedTrimsByCar || {}) };
+  const nextActiveTrims = { ...(baseState.activeTrimByCar || {}) };
+  let newlyUnlockedCount = 0;
+  let newlyUnlockedTrimsCount = 0;
+
+  for (const car of CITY_STREET_CARS) {
+    if (!ownedSet.has(car.id)) {
+      ownedSet.add(car.id);
+      newlyUnlockedCount += 1;
+    }
+    const existingTrims = Array.isArray(nextUnlockedTrims[car.id]) ? nextUnlockedTrims[car.id] : [];
+    const trimSet = new Set<string>(existingTrims);
+    for (const trim of car.trims) {
+      if (!trimSet.has(trim.id)) {
+        trimSet.add(trim.id);
+        newlyUnlockedTrimsCount += 1;
+      }
+    }
+    nextUnlockedTrims[car.id] = Array.from(trimSet);
+    if (!nextActiveTrims[car.id] && car.trims[0]?.id) {
+      nextActiveTrims[car.id] = car.trims[0].id;
+    }
+  }
+
+  const ownedHousesSet = new Set(baseState.ownedHouseIds || []);
+  let newlyUnlockedHousesCount = 0;
+  for (const house of CITY_HOUSES_CATALOG) {
+    if (!ownedHousesSet.has(house.id)) {
+      ownedHousesSet.add(house.id);
+      newlyUnlockedHousesCount += 1;
+    }
+  }
+  const nextOwnedHouses = Array.from(ownedHousesSet);
+  const nextActiveHomeId =
+    baseState.activeHomeId && ownedHousesSet.has(baseState.activeHomeId)
+      ? baseState.activeHomeId
+      : CITY_HOUSES_CATALOG[CITY_HOUSES_CATALOG.length - 1]?.id || CITY_HOUSES_CATALOG[0]?.id || null;
+
+  const nextStreetCash = Math.min(1_000_000_000, baseState.streetCash + METRO_CITY_ACCESS_CODE_CASH_GRANT);
+  const cashGranted = Math.max(0, nextStreetCash - baseState.streetCash);
+  const nextTotalEarnedCash = Math.min(1_000_000_000, Math.max(0, baseState.totalEarnedCash) + cashGranted);
+
+  const nextState = normalizeMetroCitySave({
+    ...baseState,
+    streetCash: nextStreetCash,
+    totalEarnedCash: nextTotalEarnedCash,
+    ownedCarIds: Array.from(ownedSet),
+    unlockedTrimsByCar: nextUnlockedTrims,
+    activeTrimByCar: nextActiveTrims,
+    ownedHouseIds: nextOwnedHouses,
+    activeHomeId: nextActiveHomeId,
+  });
+  saveMetroCitySave(nextState);
+  requestMetroCityCloudFlush();
+
+  return {
+    success: true,
+    newlyUnlockedCount,
+    newlyUnlockedTrimsCount,
+    newlyUnlockedHousesCount,
+    cashGranted,
+    totalCars: CITY_STREET_CARS.length,
+    totalHouses: CITY_HOUSES_CATALOG.length,
+    state: nextState,
+    message: `Access code accepted! Unlocked all ${CITY_STREET_CARS.length} cars & all trim levels, all ${CITY_HOUSES_CATALOG.length} real estate properties, and +$${cashGranted.toLocaleString()} Street Cash!`,
+  };
+}
+
 export function createMetroCitySlot(slotName: string, copyCurrentState = false): MetroCitySaveSlot {
   const slots = loadMetroCitySlots();
   const now = Date.now();

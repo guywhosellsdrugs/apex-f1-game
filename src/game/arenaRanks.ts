@@ -59,14 +59,30 @@ export function loadArenaRankProfile(): ArenaRankProfile {
   }
 }
 
-export function saveArenaRankProfile(profile: ArenaRankProfile): void {
+export function saveArenaRankProfile(profile: ArenaRankProfile, emitEvent = true): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     window.localStorage.setItem(ARENA_RANK_STORAGE_KEY, JSON.stringify(profile));
-    window.dispatchEvent(new Event('arena-rank-updated'));
+    if (emitEvent) {
+      window.dispatchEvent(new Event('arena-rank-updated'));
+    }
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function mergeArenaRankProfiles(
+  a?: Partial<ArenaRankProfile> | null,
+  b?: Partial<ArenaRankProfile> | null
+): ArenaRankProfile {
+  return {
+    rp: Math.max(0, Math.round(Number(a?.rp || 0)), Math.round(Number(b?.rp || 0))),
+    matchesPlayed: Math.max(0, Math.round(Number(a?.matchesPlayed || 0)), Math.round(Number(b?.matchesPlayed || 0))),
+    wins: Math.max(0, Math.round(Number(a?.wins || 0)), Math.round(Number(b?.wins || 0))),
+    totalKills: Math.max(0, Math.round(Number(a?.totalKills || 0)), Math.round(Number(b?.totalKills || 0))),
+    totalDeaths: Math.max(0, Math.round(Number(a?.totalDeaths || 0)), Math.round(Number(b?.totalDeaths || 0))),
+    bestMatchKills: Math.max(0, Math.round(Number(a?.bestMatchKills || 0)), Math.round(Number(b?.bestMatchKills || 0))),
+  };
 }
 
 export function getRankInfoForRp(rp: number): {

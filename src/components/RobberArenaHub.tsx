@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   Crosshair,
@@ -7,6 +7,7 @@ import {
   Play,
   RefreshCw,
   Shield,
+  Shuffle,
   Swords,
   Trophy,
   Users,
@@ -19,6 +20,10 @@ import {
   loadArenaRankProfile,
 } from '../game/arenaRanks';
 import {
+  ArenaLeaderboardEntry,
+  loadArenaRpLeaderboard,
+} from '../services/firebase';
+import {
   HeistArenaStyle,
   multiplayerService,
   RoomPublicState,
@@ -26,8 +31,8 @@ import {
 import type { ArenaNpcConfig, BankMinigameTargetInfo } from './BankHeistMinigame';
 import {
   ARENA_MAPS_CATALOG,
-  CombatArenaMapSpec,
   getAutoArenaNpcCount,
+  pickRandomArenaMap,
 } from './heistFloorplans';
 
 interface RobberArenaHubProps {
@@ -43,9 +48,6 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
 }) => {
   const [format, setFormat] = useState<HeistArenaStyle>('solos');
   const [opponentType, setOpponentType] = useState<'npc' | 'online'>('npc');
-  const [selectedMapId, setSelectedMapId] = useState<string>(
-    ARENA_MAPS_CATALOG[0]?.id || 'arena_neon_warehouse'
-  );
 
   // Online settings & server browser
   const [playerName, setPlayerName] = useState<string>(defaultPlayerName || 'Striker');
@@ -60,29 +62,48 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
   // Persistent Rank Progression (Starts at Rookie 0 RP)
   const [rankProfile, setRankProfile] = useState<ArenaRankProfile>(() => loadArenaRankProfile());
 
+  // RP Leaderboard State
+  const [leaderboard, setLeaderboard] = useState<ArenaLeaderboardEntry[]>([]);
+  const [loadingLeaderboard, setLoadingLeaderboard] = useState<boolean>(false);
+
+  const fetchLeaderboard = useCallback(async () => {
+    setLoadingLeaderboard(true);
+    try {
+      const entries = await loadArenaRpLeaderboard(25);
+      setLeaderboard(entries);
+    } finally {
+      setLoadingLeaderboard(false);
+    }
+  }, []);
+
   useEffect(() => {
-    const syncRank = () => setRankProfile(loadArenaRankProfile());
+    fetchLeaderboard();
+  }, [fetchLeaderboard]);
+
+  useEffect(() => {
+    const syncRank = () => {
+      setRankProfile(loadArenaRankProfile());
+      fetchLeaderboard();
+    };
     window.addEventListener('arena-rank-updated', syncRank);
+    window.addEventListener('arena-leaderboard-updated', syncRank);
     window.addEventListener('storage', syncRank);
     return () => {
       window.removeEventListener('arena-rank-updated', syncRank);
+      window.removeEventListener('arena-leaderboard-updated', syncRank);
       window.removeEventListener('storage', syncRank);
     };
-  }, []);
+  }, [fetchLeaderboard]);
 
   const rankInfo = useMemo(() => getRankInfoForRp(rankProfile.rp), [rankProfile.rp]);
   const rankNpcSkill = useMemo(() => getNpcSkillForRp(rankProfile.rp), [rankProfile.rp]);
 
-  const arenaMaps = useMemo<CombatArenaMapSpec[]>(() => ARENA_MAPS_CATALOG, []);
-
-  const selectedMap = useMemo(() => {
-    return arenaMaps.find((m) => m.id === selectedMapId) || arenaMaps[0];
-  }, [arenaMaps, selectedMapId]);
-
-  const autoNpcCount = useMemo(() => {
-    if (!selectedMap) return 7;
-    return getAutoArenaNpcCount(selectedMap, rankNpcSkill.tierIndex);
-  }, [selectedMap, rankNpcSkill.tierIndex]);
+  const npcCountRange = useMemo(() => {
+    const counts = ARENA_MAPS_CATALOG.map((m) => getAutoArenaNpcCount(m, rankNpcSkill.tierIndex));
+    const min = Math.min(...counts);
+    const max = Math.max(...counts);
+    return { min, max };
+  }, [rankNpcSkill.tierIndex]);
 
   useEffect(() => {
     if (defaultPlayerName && (!playerName || playerName === 'Striker')) {
@@ -113,17 +134,18 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
   };
 
   const handleStartNpcMatch = () => {
-    if (!selectedMap) return;
+    const randomMap = pickRandomArenaMap();
+    const autoNpcCount = getAutoArenaNpcCount(randomMap, rankNpcSkill.tierIndex);
     const effectiveFormat: HeistArenaStyle = 'solos';
     onLaunchNpcArena(
       {
-        id: selectedMap.id,
-        name: selectedMap.name,
+        id: randomMap.id,
+        name: randomMap.name,
         category: 'ARENA',
-        buildingStories: selectedMap.floorsCount,
+        buildingStories: randomMap.floorsCount,
         payoutCash: 0,
-        streetLocation: selectedMap.sizeLabel,
-        icon: selectedMap.icon,
+        streetLocation: randomMap.sizeLabel,
+        icon: randomMap.icon,
         mode: 'arena_npc',
       },
       {
@@ -138,19 +160,19 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
   };
 
   const handleQuickOnline = async () => {
-    if (!selectedMap) return;
+    const randomMap = pickRandomArenaMap();
     setErrorMsg(null);
     setBusyAction('quick');
     const res = await multiplayerService.quickJoinHeistRoom({
       style: format,
       maxPlayers: format === '1v1' ? 2 : onlineMaxPlayers,
       isPublic: true,
-      targetId: selectedMap.id,
-      targetName: selectedMap.name,
+      targetId: randomMap.id,
+      targetName: randomMap.name,
       targetCategory: 'ARENA',
       payoutCash: 0,
-      streetLocation: selectedMap.sizeLabel,
-      icon: selectedMap.icon,
+      streetLocation: randomMap.sizeLabel,
+      icon: randomMap.icon,
       botsEnabled: false,
       player: { name: playerName.trim() || 'Striker' },
     });
@@ -163,19 +185,19 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
   };
 
   const handleHostOnline = async () => {
-    if (!selectedMap) return;
+    const randomMap = pickRandomArenaMap();
     setErrorMsg(null);
     setBusyAction('host');
     const res = await multiplayerService.hostHeistRoom({
       style: format,
       maxPlayers: format === '1v1' ? 2 : onlineMaxPlayers,
       isPublic: onlineIsPublic,
-      targetId: selectedMap.id,
-      targetName: selectedMap.name,
+      targetId: randomMap.id,
+      targetName: randomMap.name,
       targetCategory: 'ARENA',
       payoutCash: 0,
-      streetLocation: selectedMap.sizeLabel,
-      icon: selectedMap.icon,
+      streetLocation: randomMap.sizeLabel,
+      icon: randomMap.icon,
       botsEnabled: false,
       player: { name: playerName.trim() || 'Striker' },
     });
@@ -222,9 +244,9 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
               Combat Arena
             </h2>
             <p className="text-sm text-zinc-400 mt-1.5 leading-relaxed">
-              Pure top-down firefight across dedicated battlegrounds with zero guard bots or vaults.
-              Fighters regenerate health out of combat, eliminated rivals stay out, and NPC count and
-              skill adjust automatically with the arena map and your rank.
+              Pure top-down firefight across randomly selected battlegrounds with zero guard bots or
+              vaults. Fighters regenerate health out of combat, eliminated rivals stay out, and
+              everyone shoots strictly in the direction they face.
             </p>
           </div>
 
@@ -313,15 +335,15 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
             {effectiveFormat === '1v1'
               ? '2 Fighters Total (Online 1v1)'
               : opponentType === 'npc'
-              ? `${autoNpcCount + 1} Fighters Auto-Matched (Free-For-All)`
+              ? `${npcCountRange.min + 1}–${npcCountRange.max + 1} Fighters Auto-Matched (Free-For-All)`
               : `Up to ${onlineMaxPlayers} Players Free-For-All`}
           </span>
           <span aria-hidden="true">·</span>
+          <span>Random Map Every Match</span>
+          <span aria-hidden="true">·</span>
           <span>No Time Limit · Last Survivor Wins</span>
           <span aria-hidden="true">·</span>
-          <span>Out-of-Combat HP Regen · Eliminated Fighters Stay Out</span>
-          <span aria-hidden="true">·</span>
-          <span>1 Press = 1 Shot (No Auto-Spam)</span>
+          <span>1 Press = 1 Shot (Facing Direction)</span>
         </div>
       </div>
 
@@ -440,59 +462,137 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
 
       {/* Main 2-Column Arena Setup */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Dedicated Combat Arena Map Selector */}
-        <div className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-2xl p-5 flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold text-white">Select Arena Battleground</h3>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Custom oversized tactical maps built for continuous firefights and respawns.
-              </p>
-            </div>
-            {selectedMap && (
-              <div className="text-right tabular-nums shrink-0">
-                <div className="text-sm font-bold text-amber-400">{selectedMap.sizeLabel}</div>
-                <div className="text-[11px] text-zinc-400">
-                  {selectedMap.floorsCount > 1
-                    ? `${selectedMap.floorsCount} Floors`
-                    : 'Single Level'}{' '}
-                  · {autoNpcCount} Rival NPCs
+        {/* Left Column: RP Leaderboard + Random Battleground Rotation Info */}
+        <div className="lg:col-span-7 flex flex-col gap-5">
+          {/* Combat Arena RP Leaderboard */}
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+                <div>
+                  <h3 className="text-base font-bold text-white">Combat Arena RP Leaderboard</h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Ranked by highest Competitive RP across NPC and Online matches.
+                  </p>
                 </div>
+              </div>
+              <button
+                type="button"
+                onClick={fetchLeaderboard}
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingLeaderboard ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {leaderboard.length === 0 ? (
+              <div className="py-6 rounded-xl bg-zinc-950/70 border border-zinc-800 text-center text-xs text-zinc-500">
+                {loadingLeaderboard
+                  ? 'Loading Combat Arena RP rankings...'
+                  : 'Complete a Combat Arena match to claim the #1 RP Leaderboard spot.'}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto pr-1">
+                {leaderboard.map((entry, idx) => {
+                  const tierInfo = getRankInfoForRp(entry.rp).tier;
+                  const losses = Math.max(0, entry.matchesPlayed - entry.wins);
+                  return (
+                    <div
+                      key={entry.userId}
+                      className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 ${
+                        entry.isLocal
+                          ? 'bg-amber-400/12 border-amber-400/60'
+                          : idx === 0
+                          ? 'bg-zinc-950 border-amber-400/35'
+                          : 'bg-zinc-950/70 border-zinc-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-7 text-xs font-mono font-black tabular-nums shrink-0 ${
+                            idx === 0
+                              ? 'text-amber-300'
+                              : idx === 1
+                              ? 'text-zinc-200'
+                              : idx === 2
+                              ? 'text-orange-300'
+                              : 'text-zinc-500'
+                          }`}
+                        >
+                          #{idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-xs font-bold text-white truncate">
+                              {entry.displayName}
+                            </span>
+                            {entry.isLocal && (
+                              <span className="text-[10px] font-black text-amber-400 shrink-0">
+                                YOU
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] flex items-center gap-2 tabular-nums">
+                            <span className="font-bold" style={{ color: tierInfo.color }}>
+                              {tierInfo.name}
+                            </span>
+                            <span className="text-zinc-600">·</span>
+                            <span className="text-zinc-400">
+                              {entry.wins}W-{losses}L
+                            </span>
+                            <span className="text-zinc-600">·</span>
+                            <span className="text-zinc-400">{entry.totalKills} KO</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right tabular-nums shrink-0">
+                        <div className="text-sm font-mono font-black text-amber-300">
+                          {entry.rp.toLocaleString()} RP
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5">
-            {arenaMaps.map((m) => {
-              const active = m.id === selectedMap?.id;
-              const mapNpcCount = getAutoArenaNpcCount(m, rankNpcSkill.tierIndex);
-              return (
-                <button
+          {/* Random Battleground Pool (Read-Only) */}
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Shuffle className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div>
+                  <h3 className="text-base font-bold text-white">Random Battleground Rotation</h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Maps are randomly selected when each match starts — no manual picking.
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                {ARENA_MAPS_CATALOG.length} Arenas
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {ARENA_MAPS_CATALOG.map((m) => (
+                <div
                   key={m.id}
-                  type="button"
-                  onClick={() => setSelectedMapId(m.id)}
-                  className={`p-3.5 rounded-xl text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-                    active
-                      ? 'bg-amber-400/12 border border-amber-400/70'
-                      : 'bg-zinc-950/70 border border-zinc-800 hover:border-zinc-700'
-                  }`}
+                  className="px-3 py-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">
+                    <div className="text-xs font-bold text-zinc-200 truncate">
                       {m.icon} {m.name}
                     </div>
-                    <div className="text-xs text-zinc-400 mt-0.5 truncate">{m.subtitle}</div>
+                    <div className="text-[11px] text-zinc-500 truncate">{m.sizeLabel}</div>
                   </div>
-                  <div className="text-right tabular-nums shrink-0">
-                    <div className="text-xs font-bold text-emerald-400">{m.sizeLabel}</div>
-                    <div className="text-[11px] text-zinc-400">
-                      {m.floorsCount > 1 ? `${m.floorsCount}F · ` : ''}
-                      {mapNpcCount} Rivals (Auto)
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+                  <span className="text-[10px] font-mono font-bold text-zinc-400 shrink-0">
+                    {m.floorsCount > 1 ? `${m.floorsCount}F` : '1F'}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -503,9 +603,27 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
               <div>
                 <h3 className="text-base font-bold text-white">Big-Map Free-For-All vs NPCs</h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Rival NPCs regenerate HP out of combat, hunt each other across the arena, and stay
-                  out permanently once eliminated. Last survivor or top KO score wins.
+                  Rival NPCs regenerate HP out of combat, hunt each other across a randomly chosen
+                  arena, shoot only where they face, and stay out permanently once eliminated.
                 </p>
+              </div>
+
+              {/* Random Map & Auto Lobby Notice */}
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Shuffle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-200">
+                      Arena Map (Randomly Selected)
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5">
+                      Rolled automatically from {ARENA_MAPS_CATALOG.length} battlegrounds on start
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-mono font-bold text-amber-400 shrink-0">
+                  RANDOM
+                </span>
               </div>
 
               {/* Auto Rank-Scaled NPC Skill */}
@@ -523,8 +641,8 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
                   </span>
                 </div>
                 <p className="text-[11px] text-zinc-400 leading-snug tabular-nums">
-                  Matches your current rank ({rankInfo.tier.name}) · Move{' '}
-                  {rankNpcSkill.speed} · Fire {Math.round((1 / rankNpcSkill.shootDelay) * 10) / 10}/s ·{' '}
+                  Matches your current rank ({rankInfo.tier.name}) · Move {rankNpcSkill.speed} ·
+                  Fire {Math.round((1 / rankNpcSkill.shootDelay) * 10) / 10}/s ·{' '}
                   {rankNpcSkill.rpMultiplier.toFixed(2)}x RP Bonus
                 </p>
               </div>
@@ -534,12 +652,16 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
                 <div>
                   <div className="text-xs font-semibold text-zinc-300">Lobby Size (Auto-Chosen)</div>
                   <div className="text-[11px] text-zinc-400 mt-0.5">
-                    Sized automatically for {selectedMap?.name || 'arena'} &amp; {rankInfo.tier.name} rank
+                    Sized automatically for the rolled map &amp; {rankInfo.tier.name} rank
                   </div>
                 </div>
                 <div className="text-right tabular-nums shrink-0">
-                  <div className="text-sm font-black text-amber-400">{autoNpcCount} Rival NPCs</div>
-                  <div className="text-[11px] text-zinc-400">{autoNpcCount + 1} Fighters Total</div>
+                  <div className="text-sm font-black text-amber-400">
+                    {npcCountRange.min}–{npcCountRange.max} NPCs
+                  </div>
+                  <div className="text-[11px] text-zinc-400">
+                    {npcCountRange.min + 1}–{npcCountRange.max + 1} Fighters
+                  </div>
                 </div>
               </div>
 
@@ -550,7 +672,7 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
                 className="w-full py-3.5 px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-sm uppercase tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Play className="w-4 h-4 fill-black" />
-                <span>Start {autoNpcCount + 1}-Fighter Free-For-All</span>
+                <span>Start Random Arena Free-For-All</span>
               </button>
             </>
           ) : (
@@ -560,8 +682,8 @@ export const RobberArenaHub: React.FC<RobberArenaHubProps> = ({
                   {format === '1v1' ? 'Online 1v1 Duel' : 'Online Free-For-All'}
                 </h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Battle real players on dedicated Arena maps with out-of-combat HP regeneration,
-                  no time limit, and competitive Rank RP.
+                  Battle real players on randomly selected Arena maps with out-of-combat HP
+                  regeneration, no time limit, and competitive Rank RP.
                 </p>
               </div>
 

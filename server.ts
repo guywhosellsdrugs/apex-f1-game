@@ -119,6 +119,7 @@ export interface RoomPlayer {
   lastArenaHitRecvAt?: number;
   arenaRespawnAt?: number;
   arenaSpawnProtectedUntil?: number;
+  disconnectedAt?: number;
 }
 
 export interface ChatMessage {
@@ -202,6 +203,7 @@ export interface RoomPublicState {
   }[];
   heistArena?: HeistArenaState;
   createdAt: number;
+  chat?: ChatMessage[];
 }
 
 interface Room {
@@ -223,6 +225,10 @@ interface Room {
   chatMessages: ChatMessage[];
   processedArrestIds: Set<string>;
   heistArena?: HeistArenaState;
+  heistEvents?: Array<{ seq: number; type: string; payload: any }>;
+  heistEventSeq?: number;
+  metroEvents?: Array<{ seq: number; type: string; payload: any; targetPlayerId?: string }>;
+  metroEventSeq?: number;
   createdAt: number;
   lastActive: number;
 }
@@ -268,6 +274,7 @@ function getPublicRoomState(room: Room): RoomPublicState {
     hasTeammates: room.hasTeammates,
     status: room.status,
     createdAt: room.createdAt,
+    chat: room.chatMessages.slice(-40),
     players: Array.from(room.players.values()).map((p) => {
       const stillArrested = Boolean(p.isArrested && p.arrestedUntil && p.arrestedUntil > now);
       if (p.isArrested && !stillArrested) {
@@ -339,7 +346,43 @@ function getPublicRoomState(room: Room): RoomPublicState {
   };
 }
 
-function broadcastToRoom(room: Room, message: object, excludeWs?: WebSocket) {
+function recordRoomEvent(room: Room, message: { type?: string; payload?: any }, targetPlayerId?: string) {
+  const mType = String(message?.type || '');
+  if (!mType) return;
+  if (
+    room.mode === 'heist_arena' &&
+    mType.startsWith('heist_') &&
+    mType !== 'heist_peer_state'
+  ) {
+    if (!room.heistEvents) room.heistEvents = [];
+    const seq = (room.heistEventSeq || 0) + 1;
+    room.heistEventSeq = seq;
+    room.heistEvents.push({ seq, type: mType, payload: message.payload });
+    if (room.heistEvents.length > 150) {
+      room.heistEvents.splice(0, room.heistEvents.length - 150);
+    }
+  } else if (
+    room.mode === 'metro_city' &&
+    (mType === 'metro_robbery_alert' ||
+      mType === 'metro_robbery_escape' ||
+      mType === 'metro_robbery_escaped' ||
+      mType === 'metro_heist_payout' ||
+      mType === 'metro_arrest_confirmed' ||
+      mType === 'metro_crew_invite' ||
+      mType === 'metro_peer_left')
+  ) {
+    if (!room.metroEvents) room.metroEvents = [];
+    const seq = (room.metroEventSeq || 0) + 1;
+    room.metroEventSeq = seq;
+    room.metroEvents.push({ seq, type: mType, payload: message.payload, targetPlayerId });
+    if (room.metroEvents.length > 120) {
+      room.metroEvents.splice(0, room.metroEvents.length - 120);
+    }
+  }
+}
+
+function broadcastToRoom(room: Room, message: { type: string; payload?: any }, excludeWs?: WebSocket) {
+  recordRoomEvent(room, message);
   const data = JSON.stringify(message);
   for (const player of room.players.values()) {
     if (player.ws && player.ws !== excludeWs && player.ws.readyState === WebSocket.OPEN) {
@@ -350,6 +393,18 @@ function broadcastToRoom(room: Room, message: object, excludeWs?: WebSocket) {
       }
     }
   }
+}
+
+function rebindPlayerSocket(ws: WebSocket, room: Room, player: RoomPlayer) {
+  for (const [existingWs, link] of socketToRoom.entries()) {
+    if (existingWs !== ws && link.code === room.code && link.playerId === player.id) {
+      socketToRoom.delete(existingWs);
+    }
+  }
+  player.ws = ws;
+  player.disconnectedAt = undefined;
+  player.lastActive = Date.now();
+  socketToRoom.set(ws, { code: room.code, playerId: player.id });
 }
 
 // Internal Helper Functions shared between WebSocket & REST
@@ -1707,7 +1762,7 @@ wss.on('connection', (ws: WebSocket) => {
           });
         }
       } else if (msg.type === 'metro_create_server') {
-        handleDisconnect(ws);
+        handleDisconnect(ws, true);
         const { room, playerId, code } = createMetroServerCore(msg.payload || {}, ws);
         boundPlayerId = playerId;
         boundCode = code;
@@ -1722,7 +1777,7 @@ wss.on('connection', (ws: WebSocket) => {
           })
         );
       } else if (msg.type === 'metro_join_server') {
-        handleDisconnect(ws);
+        handleDisconnect(ws, true);
         const res = joinMetroServerCore(msg.payload || {}, ws);
         if (!res.success || !res.room || !res.playerId) {
           ws.send(
@@ -1751,9 +1806,7 @@ wss.on('connection', (ws: WebSocket) => {
         const room = rooms.get(code);
         const player = room?.players.get(playerId);
         if (room && player) {
-          player.ws = ws;
-          player.lastActive = Date.now();
-          socketToRoom.set(ws, { code, playerId });
+          rebindPlayerSocket(ws, room, player);
           boundPlayerId = playerId;
           boundCode = code;
           ws.send(
@@ -1762,6 +1815,38 @@ wss.on('connection', (ws: WebSocket) => {
               payload: { room: getPublicRoomState(room), yourId: playerId, playerId },
             })
           );
+          if (room.mode === 'metro_city') {
+            for (const other of room.players.values()) {
+              if (other.id !== player.id) {
+                ws.send(JSON.stringify({ type: 'metro_peer_state', payload: buildMetroPeerTelemetryPacket(other) }));
+              }
+            }
+          } else if (room.mode === 'heist_arena') {
+            for (const other of room.players.values()) {
+              if (other.id !== player.id) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'heist_peer_state',
+                    payload: {
+                      playerId: other.id,
+                      name: other.name,
+                      color: other.arenaColor || '#facc15',
+                      floor: other.arenaFloor ?? 1,
+                      x: other.arenaX ?? 180,
+                      y: other.arenaY ?? 420,
+                      aimAngle: other.arenaAimAngle ?? 0,
+                      walkCycle: other.arenaWalkCycle ?? 0,
+                      hp: other.arenaHp ?? 100,
+                      maxHp: other.arenaMaxHp ?? 100,
+                      alive: Boolean(other.arenaAlive),
+                      kills: other.arenaKills ?? 0,
+                      lootCash: other.arenaLootCash ?? 0,
+                    },
+                  })
+                );
+              }
+            }
+          }
         }
       } else if (msg.type === 'metro_player_state') {
         const link = socketToRoom.get(ws);
@@ -1856,18 +1941,20 @@ wss.on('connection', (ws: WebSocket) => {
         if (!sender.crewId) {
           handleMetroCrewActionCore(room, sender, 'create', { crewName: `${sender.name}'s Crew` });
         }
+        const invitePayload = {
+          inviteId: 'inv_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          fromPlayerId: sender.id,
+          fromPlayerName: sender.name,
+          crewId: sender.crewId,
+          crewName: sender.crewName || `${sender.name}'s Crew`,
+          crewSize: getMetroCrewMembers(room, sender.crewId).length,
+        };
+        recordRoomEvent(room, { type: 'metro_crew_invite', payload: invitePayload }, target.id);
         if (target.ws && target.ws.readyState === WebSocket.OPEN) {
           target.ws.send(
             JSON.stringify({
               type: 'metro_crew_invite',
-              payload: {
-                inviteId: 'inv_' + Date.now(),
-                fromPlayerId: sender.id,
-                fromPlayerName: sender.name,
-                crewId: sender.crewId,
-                crewName: sender.crewName || `${sender.name}'s Crew`,
-                crewSize: getMetroCrewMembers(room, sender.crewId).length,
-              },
+              payload: invitePayload,
             })
           );
         }
@@ -2028,7 +2115,7 @@ wss.on('connection', (ws: WebSocket) => {
           );
         }
       } else if (msg.type === 'heist_create_room') {
-        handleDisconnect(ws);
+        handleDisconnect(ws, true);
         const { room, playerId, code } = createHeistRoomCore(msg.payload || {}, ws);
         boundPlayerId = playerId;
         boundCode = code;
@@ -2039,7 +2126,7 @@ wss.on('connection', (ws: WebSocket) => {
           })
         );
       } else if (msg.type === 'heist_join_room') {
-        handleDisconnect(ws);
+        handleDisconnect(ws, true);
         const res = joinHeistRoomCore(msg.payload || {}, ws);
         if (!res.success || !res.room || !res.playerId) {
           ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Failed to join Heist Arena.' } }));
@@ -2133,6 +2220,18 @@ wss.on('connection', (ws: WebSocket) => {
           return;
         }
         room.heistArena.roundNumber += 1;
+        if (typeof msg.payload?.targetId === 'string' && msg.payload.targetId.trim()) {
+          room.heistArena.targetId = String(msg.payload.targetId).slice(0, 64);
+        }
+        if (typeof msg.payload?.targetName === 'string' && msg.payload.targetName.trim()) {
+          room.heistArena.targetName = String(msg.payload.targetName).slice(0, 80);
+        }
+        if (typeof msg.payload?.streetLocation === 'string' && msg.payload.streetLocation.trim()) {
+          room.heistArena.streetLocation = String(msg.payload.streetLocation).slice(0, 80);
+        }
+        if (typeof msg.payload?.icon === 'string' && msg.payload.icon.trim()) {
+          room.heistArena.icon = String(msg.payload.icon).slice(0, 16);
+        }
         if (msg.payload?.immediateStart) {
           startHeistMatchCore(room, {
             vaults: msg.payload?.vaults,
@@ -2164,6 +2263,7 @@ wss.on('connection', (ws: WebSocket) => {
         if (!room || room.mode !== 'heist_arena' || !room.heistArena) return;
         const player = room.players.get(playerId);
         if (!player) return;
+        if (!link) rebindPlayerSocket(ws, room, player);
         const p = msg.payload || {};
         player.lastActive = Date.now();
         if (typeof p.floor === 'number') player.arenaFloor = p.floor;
@@ -2202,6 +2302,7 @@ wss.on('connection', (ws: WebSocket) => {
         if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
         const player = room.players.get(playerId);
         if (!player || !player.arenaAlive) return;
+        if (!link) rebindPlayerSocket(ws, room, player);
         const p = msg.payload || {};
         broadcastToRoom(
           room,
@@ -2226,58 +2327,7 @@ wss.on('connection', (ws: WebSocket) => {
         const targetId = String(msg.payload?.targetPlayerId || '').trim();
         const room = rooms.get(code);
         if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') return;
-        const shooter = room.players.get(shooterId);
-        const target = room.players.get(targetId);
-        if (!shooter || !target || shooter.id === target.id) return;
-        if (!shooter.arenaAlive || !target.arenaAlive) return;
-        if ((shooter.arenaFloor ?? 1) !== (target.arenaFloor ?? 1)) return;
-
-        const now = Date.now();
-        if (target.arenaSpawnProtectedUntil && now < target.arenaSpawnProtectedUntil) return;
-        if (target.lastArenaHitRecvAt && now - target.lastArenaHitRecvAt < 55) return;
-        target.lastArenaHitRecvAt = now;
-
-        const dmg = Math.max(10, Math.min(35, Math.round(Number(msg.payload?.damage ?? 25))));
-        target.arenaHp = Math.max(0, (target.arenaHp ?? 100) - dmg);
-        shooter.arenaDamageDealt = (shooter.arenaDamageDealt ?? 0) + dmg;
-        room.lastActive = now;
-
-        if (target.arenaHp <= 0) {
-          target.arenaAlive = false;
-          target.arenaDeaths = (target.arenaDeaths ?? 0) + 1;
-          target.arenaRespawnAt = 0;
-          shooter.arenaKills = (shooter.arenaKills ?? 0) + 1;
-
-          broadcastToRoom(room, {
-            type: 'heist_player_eliminated',
-            payload: {
-              targetId: target.id,
-              targetName: target.name,
-              killerId: shooter.id,
-              killerName: shooter.name,
-              killerKills: shooter.arenaKills,
-              killerLootCash: shooter.arenaLootCash ?? 0,
-              bountyAwarded: 0,
-              respawnInMs: 0,
-              targetDeaths: target.arenaDeaths,
-              floor: target.arenaFloor ?? 1,
-              x: target.arenaX ?? 0,
-              y: target.arenaY ?? 0,
-            },
-          });
-          broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
-          checkHeistMatchEndConditions(room);
-        } else {
-          broadcastToRoom(room, {
-            type: 'heist_player_damaged',
-            payload: {
-              targetId: target.id,
-              shooterId: shooter.id,
-              hp: target.arenaHp,
-              maxHp: target.arenaMaxHp ?? 100,
-            },
-          });
-        }
+        processHeistHitCore(room, shooterId, targetId, Number(msg.payload?.damage ?? 25));
       } else if (msg.type === 'heist_bot_kill') {
         const link = socketToRoom.get(ws);
         const code = link?.code || String(msg.payload?.code || '').trim().toUpperCase();
@@ -2350,7 +2400,7 @@ wss.on('connection', (ws: WebSocket) => {
           finishHeistMatchCore(room, null, 'Vaults Cleared & Extracted — Richest Robber Wins');
         }
       } else if (msg.type === 'leave_room') {
-        handleDisconnect(ws);
+        handleDisconnect(ws, true);
       }
     } catch (e) {
       console.error('WebSocket parse error:', e);
@@ -2358,36 +2408,85 @@ wss.on('connection', (ws: WebSocket) => {
   });
 
   ws.on('close', () => {
-    handleDisconnect(ws);
+    handleDisconnect(ws, false);
   });
 });
 
-function handleDisconnect(ws: WebSocket) {
-  const link = socketToRoom.get(ws);
-  if (!link) return;
-  socketToRoom.delete(ws);
+function processHeistHitCore(room: Room, shooterId: string, targetId: string, rawDamage: number) {
+  if (!room.heistArena || room.heistArena.matchState !== 'playing') return;
+  const shooter = room.players.get(shooterId);
+  const target = room.players.get(targetId);
+  if (!shooter || !target || shooter.id === target.id) return;
+  if (!shooter.arenaAlive || !target.arenaAlive) return;
+  if ((shooter.arenaFloor ?? 1) !== (target.arenaFloor ?? 1)) return;
 
-  const room = rooms.get(link.code);
-  if (!room) return;
+  const now = Date.now();
+  if (target.arenaSpawnProtectedUntil && now < target.arenaSpawnProtectedUntil) return;
+  if (target.lastArenaHitRecvAt && now - target.lastArenaHitRecvAt < 55) return;
+  target.lastArenaHitRecvAt = now;
 
-  room.players.delete(link.playerId);
+  const dmg = Math.max(10, Math.min(35, Math.round(Number(rawDamage || 25))));
+  target.arenaHp = Math.max(0, (target.arenaHp ?? 100) - dmg);
+  shooter.arenaDamageDealt = (shooter.arenaDamageDealt ?? 0) + dmg;
+  room.lastActive = now;
+
+  if (target.arenaHp <= 0) {
+    target.arenaAlive = false;
+    target.arenaDeaths = (target.arenaDeaths ?? 0) + 1;
+    target.arenaRespawnAt = 0;
+    shooter.arenaKills = (shooter.arenaKills ?? 0) + 1;
+
+    broadcastToRoom(room, {
+      type: 'heist_player_eliminated',
+      payload: {
+        targetId: target.id,
+        targetName: target.name,
+        killerId: shooter.id,
+        killerName: shooter.name,
+        killerKills: shooter.arenaKills,
+        killerLootCash: shooter.arenaLootCash ?? 0,
+        bountyAwarded: 0,
+        respawnInMs: 0,
+        targetDeaths: target.arenaDeaths,
+        floor: target.arenaFloor ?? 1,
+        x: target.arenaX ?? 0,
+        y: target.arenaY ?? 0,
+      },
+    });
+    broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+    checkHeistMatchEndConditions(room);
+  } else {
+    broadcastToRoom(room, {
+      type: 'heist_player_damaged',
+      payload: {
+        targetId: target.id,
+        shooterId: shooter.id,
+        hp: target.arenaHp,
+        maxHp: target.arenaMaxHp ?? 100,
+      },
+    });
+  }
+}
+
+function removePlayerFromRoomCore(room: Room, playerId: string) {
+  room.players.delete(playerId);
 
   if (room.mode === 'metro_city') {
     broadcastToRoom(room, {
       type: 'metro_peer_left',
-      payload: { playerId: link.playerId },
+      payload: { playerId },
     });
   } else if (room.mode === 'heist_arena') {
     broadcastToRoom(room, {
       type: 'heist_peer_left',
-      payload: { playerId: link.playerId },
+      payload: { playerId },
     });
   }
 
   if (room.players.size === 0) {
-    rooms.delete(link.code);
+    rooms.delete(room.code);
   } else {
-    if (room.hostId === link.playerId) {
+    if (room.hostId === playerId) {
       const nextPlayer = Array.from(room.players.values())[0];
       if (nextPlayer) {
         room.hostId = nextPlayer.id;
@@ -2403,6 +2502,45 @@ function handleDisconnect(ws: WebSocket) {
     }
   }
 }
+
+function handleDisconnect(ws: WebSocket, explicitLeave = false) {
+  const link = socketToRoom.get(ws);
+  if (!link) return;
+  socketToRoom.delete(ws);
+
+  const room = rooms.get(link.code);
+  if (!room) return;
+  const player = room.players.get(link.playerId);
+  if (!player) return;
+
+  if (!explicitLeave) {
+    // Only clear WS reference if this socket is still the player's active socket.
+    // Prevents reconnect races from deleting the player or tearing down hosted rooms!
+    if (player.ws && player.ws !== ws) return;
+    player.ws = undefined;
+    player.disconnectedAt = Date.now();
+    return;
+  }
+
+  removePlayerFromRoomCore(room, link.playerId);
+}
+
+// Reap players that have no active WS AND no REST activity for >25s
+setInterval(() => {
+  const now = Date.now();
+  for (const room of Array.from(rooms.values())) {
+    for (const player of Array.from(room.players.values())) {
+      const hasOpenWs = Boolean(player.ws && player.ws.readyState === WebSocket.OPEN);
+      if (hasOpenWs) continue;
+      const idleMs = now - Math.max(player.lastActive || 0, player.disconnectedAt || 0);
+      // Grace period: 30s during active racing/combat/metro, or 90s while waiting in lobby to share code
+      const limitMs = room.status === 'lobby' ? 90000 : 30000;
+      if (idleMs >= limitMs) {
+        removePlayerFromRoomCore(room, player.id);
+      }
+    }
+  }
+}, 5000);
 
 // Automatic room closure after 30 minutes of inactivity if no one else joined
 const ROOM_INACTIVITY_LIMIT_MS = 30 * 60 * 1000; // 30 minutes
@@ -2628,6 +2766,7 @@ app.post('/api/metro-rooms/:code/telemetry', (req, res) => {
     return res.status(404).json({ success: false, error: 'Metro City server not found' });
   }
   const playerId = String(req.body?.playerId || '').trim();
+  const sinceSeq = Number(req.body?.sinceSeq ?? 0);
   const player = room.players.get(playerId);
   if (player) {
     updateMetroPlayerTelemetryCore(room, player, req.body || {});
@@ -2635,7 +2774,53 @@ app.post('/api/metro-rooms/:code/telemetry', (req, res) => {
   const peers = Array.from(room.players.values())
     .filter((p) => p.id !== playerId)
     .map((p) => buildMetroPeerTelemetryPacket(p));
-  res.json({ success: true, peers, room: getPublicRoomState(room) });
+  const events = (room.metroEvents || []).filter(
+    (ev) => ev.seq > sinceSeq && (!ev.targetPlayerId || ev.targetPlayerId === playerId)
+  );
+  res.json({
+    success: true,
+    peers,
+    events,
+    lastSeq: room.metroEventSeq || 0,
+    room: getPublicRoomState(room),
+  });
+});
+
+app.post('/api/metro-rooms/:code/crew-invite', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'metro_city') {
+    return res.status(404).json({ success: false, error: 'Metro City server not found' });
+  }
+  const senderId = String(req.body?.playerId || '').trim();
+  const targetId = String(req.body?.targetPlayerId || '').trim();
+  const sender = room.players.get(senderId);
+  const target = room.players.get(targetId);
+  if (!sender || !target) {
+    return res.status(404).json({ success: false, error: 'Player not found in server' });
+  }
+  if (sender.isPoliceOnDuty || sender.role === 'cop') {
+    return res.status(400).json({ success: false, error: 'Go Off-Duty before inviting players to a Heist Crew.' });
+  }
+  if (target.isPoliceOnDuty || target.role === 'cop') {
+    return res.status(400).json({ success: false, error: `${target.name} is an on-duty police officer.` });
+  }
+  if (!sender.crewId) {
+    handleMetroCrewActionCore(room, sender, 'create', { crewName: `${sender.name}'s Crew` });
+  }
+  const invitePayload = {
+    inviteId: 'inv_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+    fromPlayerId: sender.id,
+    fromPlayerName: sender.name,
+    crewId: sender.crewId,
+    crewName: sender.crewName || `${sender.name}'s Crew`,
+    crewSize: getMetroCrewMembers(room, sender.crewId).length,
+  };
+  recordRoomEvent(room, { type: 'metro_crew_invite', payload: invitePayload }, target.id);
+  if (target.ws && target.ws.readyState === WebSocket.OPEN) {
+    target.ws.send(JSON.stringify({ type: 'metro_crew_invite', payload: invitePayload }));
+  }
+  res.json({ success: true, invite: invitePayload, room: getPublicRoomState(room) });
 });
 
 app.post('/api/metro-rooms/:code/arrest', (req, res) => {
@@ -2894,6 +3079,18 @@ app.post('/api/heist-rooms/:code/rematch', (req, res) => {
     return res.status(403).json({ success: false, error: 'Only the host can rematch.' });
   }
   room.heistArena.roundNumber += 1;
+  if (typeof req.body?.targetId === 'string' && req.body.targetId.trim()) {
+    room.heistArena.targetId = String(req.body.targetId).slice(0, 64);
+  }
+  if (typeof req.body?.targetName === 'string' && req.body.targetName.trim()) {
+    room.heistArena.targetName = String(req.body.targetName).slice(0, 80);
+  }
+  if (typeof req.body?.streetLocation === 'string' && req.body.streetLocation.trim()) {
+    room.heistArena.streetLocation = String(req.body.streetLocation).slice(0, 80);
+  }
+  if (typeof req.body?.icon === 'string' && req.body.icon.trim()) {
+    room.heistArena.icon = String(req.body.icon).slice(0, 16);
+  }
   if (req.body?.immediateStart) {
     startHeistMatchCore(room, { vaults: req.body?.vaults, bots: req.body?.bots });
   } else {
@@ -2914,6 +3111,146 @@ app.post('/api/heist-rooms/:code/rematch', (req, res) => {
     }
     broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
   }
+  res.json({ success: true, room: getPublicRoomState(room) });
+});
+
+app.post('/api/heist-rooms/:code/config', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena' || !room.heistArena) {
+    return res.status(404).json({ success: false, error: 'Heist Arena room not found.' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  if (room.hostId !== playerId || room.heistArena.matchState !== 'lobby') {
+    return res.status(403).json({ success: false, error: 'Only host can configure lobby before match starts.' });
+  }
+  const p = req.body || {};
+  if (p.style === '1v1' || p.style === 'solos') {
+    room.heistArena.style = p.style;
+    room.heistArena.roundDurationSec = 0;
+    room.maxPlayers = p.style === '1v1' ? 2 : Math.max(room.players.size, Math.min(16, Number(p.maxPlayers ?? room.maxPlayers)));
+  }
+  if (typeof p.maxPlayers === 'number' && room.heistArena.style === 'solos') {
+    room.maxPlayers = Math.max(Math.max(2, room.players.size), Math.min(16, p.maxPlayers));
+  }
+  if (p.targetId) {
+    room.heistArena.targetId = String(p.targetId).slice(0, 64);
+    room.heistArena.targetName = String(p.targetName || room.heistArena.targetName).slice(0, 80);
+    room.heistArena.targetCategory =
+      p.targetCategory === 'JEWELRY' ||
+      p.targetCategory === 'STORE' ||
+      p.targetCategory === 'HOUSE' ||
+      p.targetCategory === 'BANK'
+        ? p.targetCategory
+        : 'ARENA';
+    room.heistArena.payoutCash = Math.max(0, Math.round(Number(p.payoutCash ?? room.heistArena.payoutCash ?? 0)));
+    room.heistArena.streetLocation = String(p.streetLocation || room.heistArena.streetLocation).slice(0, 80);
+    room.heistArena.icon = String(p.icon || '🏭').slice(0, 8);
+    room.circuitId = room.heistArena.targetId;
+  }
+  room.lastActive = Date.now();
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+  res.json({ success: true, room: getPublicRoomState(room) });
+});
+
+app.post('/api/heist-rooms/:code/ready', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena') {
+    return res.status(404).json({ success: false, error: 'Heist Arena room not found.' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const player = room.players.get(playerId);
+  if (!player) {
+    return res.status(404).json({ success: false, error: 'Player not found in lobby.' });
+  }
+  player.isReady = typeof req.body?.isReady === 'boolean' ? req.body.isReady : !player.isReady;
+  player.lastActive = Date.now();
+  room.lastActive = Date.now();
+  broadcastToRoom(room, { type: 'room_updated', payload: { room: getPublicRoomState(room) } });
+  res.json({ success: true, room: getPublicRoomState(room) });
+});
+
+app.post('/api/heist-rooms/:code/state', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena' || !room.heistArena) {
+    return res.status(404).json({ success: false, error: 'Heist Arena room not found.' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const sinceSeq = Number(req.body?.sinceSeq ?? 0);
+  const player = room.players.get(playerId);
+  if (player) {
+    player.lastActive = Date.now();
+    if (typeof req.body?.floor === 'number') player.arenaFloor = req.body.floor;
+    if (typeof req.body?.x === 'number') player.arenaX = req.body.x;
+    if (typeof req.body?.y === 'number') player.arenaY = req.body.y;
+    if (typeof req.body?.aimAngle === 'number') player.arenaAimAngle = req.body.aimAngle;
+    if (typeof req.body?.walkCycle === 'number') player.arenaWalkCycle = req.body.walkCycle;
+  }
+  const peers = Array.from(room.players.values())
+    .filter((p) => p.id !== playerId)
+    .map((p) => ({
+      playerId: p.id,
+      name: p.name,
+      color: p.arenaColor || '#facc15',
+      floor: p.arenaFloor ?? 1,
+      x: p.arenaX ?? 180,
+      y: p.arenaY ?? 420,
+      aimAngle: p.arenaAimAngle ?? 0,
+      walkCycle: p.arenaWalkCycle ?? 0,
+      hp: p.arenaHp ?? 100,
+      maxHp: p.arenaMaxHp ?? 100,
+      alive: Boolean(p.arenaAlive),
+      kills: p.arenaKills ?? 0,
+      lootCash: p.arenaLootCash ?? 0,
+    }));
+  const events = (room.heistEvents || []).filter((ev) => ev.seq > sinceSeq);
+  res.json({
+    success: true,
+    peers,
+    events,
+    lastSeq: room.heistEventSeq || 0,
+    room: getPublicRoomState(room),
+  });
+});
+
+app.post('/api/heist-rooms/:code/shoot', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') {
+    return res.status(400).json({ success: false, error: 'Arena match is not active.' });
+  }
+  const playerId = String(req.body?.playerId || '').trim();
+  const player = room.players.get(playerId);
+  if (!player || !player.arenaAlive) {
+    return res.status(400).json({ success: false, error: 'Fighter unavailable.' });
+  }
+  player.lastActive = Date.now();
+  broadcastToRoom(room, {
+    type: 'heist_peer_shoot',
+    payload: {
+      playerId: player.id,
+      color: player.arenaColor || '#facc15',
+      floor: Number(req.body?.floor ?? player.arenaFloor ?? 1),
+      x: Number(req.body?.x ?? player.arenaX ?? 0),
+      y: Number(req.body?.y ?? player.arenaY ?? 0),
+      vx: Number(req.body?.vx ?? 0),
+      vy: Number(req.body?.vy ?? 0),
+    },
+  });
+  res.json({ success: true });
+});
+
+app.post('/api/heist-rooms/:code/hit', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const room = rooms.get(code);
+  if (!room || room.mode !== 'heist_arena' || room.heistArena?.matchState !== 'playing') {
+    return res.status(400).json({ success: false, error: 'Arena match is not active.' });
+  }
+  const shooterId = String(req.body?.playerId || '').trim();
+  const targetId = String(req.body?.targetPlayerId || '').trim();
+  processHeistHitCore(room, shooterId, targetId, Number(req.body?.damage ?? 25));
   res.json({ success: true, room: getPublicRoomState(room) });
 });
 

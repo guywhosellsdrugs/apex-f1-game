@@ -46,6 +46,7 @@ import {
   MetroCitySaveState,
   loadMetroCitySave,
   saveMetroCitySave,
+  unlockAllMetroCityCarsWithCode,
   canCopSeePlayer,
   buildCityMissionBeacon,
   buildCityGpsRouteLine,
@@ -5569,6 +5570,36 @@ export class PhysicsEngine {
     this.cityPursuitStats.activeAlertBanner = `🎉 PURCHASED & EQUIPPED ${spec.name.toUpperCase()}! (-$${spec.price.toLocaleString()})`;
     this.cityPursuitStats.activeAlertTimer = 4.5;
     return { success: true, message: `Purchased ${spec.name}!` };
+  }
+
+  public unlockAllCityStreetCarsWithCode(rawCode: string): { success: boolean; message: string } {
+    if (!this.isCityMode) return { success: false, message: 'Not in Metro City Mode' };
+    const result = unlockAllMetroCityCarsWithCode(rawCode, this.citySave);
+    if (!result.success || !result.state) {
+      soundEngine.playCrash(0.15);
+      this.cityPursuitStats.activeAlertBanner = `❌ ${result.message.toUpperCase()}`;
+      this.cityPursuitStats.activeAlertTimer = 3.0;
+      return { success: false, message: result.message };
+    }
+    this.citySave = result.state;
+    this.cityPursuitStats.streetCash = result.state.streetCash;
+    this.cityPursuitStats.inDebt = result.state.streetCash < 0;
+    this.cityPursuitStats.heistDebtAmount = Math.max(0, -result.state.streetCash);
+    this.cityPursuitStats.ownedCarIds = [...result.state.ownedCarIds];
+    this.cityPursuitStats.unlockedTrimsByCar = { ...(result.state.unlockedTrimsByCar || {}) };
+    this.cityPursuitStats.activeTrimByCar = { ...(result.state.activeTrimByCar || {}) };
+    this.cityPursuitStats.ownedHouseIds = [...(result.state.ownedHouseIds || [])];
+    this.cityPursuitStats.activeHomeId = result.state.activeHomeId || null;
+    this.recomputePassiveRealEstateIncome();
+    this.cityLandmarks?.update(
+      this.raceTimer,
+      this.cityPursuitStats.heistCooldowns,
+      this.citySave.ownedHouseIds || []
+    );
+    soundEngine.playStartLightBeep(true);
+    this.cityPursuitStats.activeAlertBanner = `🔑 ${result.message.toUpperCase()}`;
+    this.cityPursuitStats.activeAlertTimer = 5.0;
+    return { success: true, message: result.message };
   }
 
   public buyOrSelectCityCarTrim(carId: string, trimId: string): { success: boolean; message: string } {
